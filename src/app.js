@@ -240,6 +240,7 @@ export async function createRoomDeckServer({
           return;
         }
         const token = issueToken(cfg);
+        cfg.pairedAt = new Date().toISOString();
         saveConfig(cfg, dataDir);
         limiter.succeed(ip);
         logger.log('info', 'phone', `Phone paired from ${ip}.`);

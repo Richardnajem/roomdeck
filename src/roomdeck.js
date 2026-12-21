@@ -1,10 +1,10 @@
 import { EventEmitter } from 'node:events';
 import {
-  applyConfigPatch, publicConfig, saveConfig, readVersion
+  applyConfigPatch, backupToPatch, cleanRoutines, publicConfig, saveConfig, readVersion
 } from './config.js';
 import { OnkyoClient, INPUTS, ZONE2_INPUTS, LISTENING_MODES } from './onkyo.js';
 import { SamsungController, TV_KEYS, TIZEN_APPS } from './samsung.js';
-import { PC_LAUNCHERS } from './pc.js';
+import { PC_LAUNCHERS, PcController } from './pc.js';
 import { TokenStore } from './store.js';
 import { discoverDevices } from './discovery.js';
 import { DEFAULT_FEED_URL } from './updater.js';
@@ -35,7 +35,7 @@ export class RoomDeck extends EventEmitter {
 
     const tokenStore = components.tokenStore || new TokenStore({ logger });
     this.tokenStore = tokenStore;
-    this.pc = components.pc || null;
+    this.pc = components.pc || new PcController({ logger });
     this.tv = components.tv || new SamsungController({
       host: cfg.devices.tv.host,
       protocol: cfg.devices.tv.protocol,
@@ -63,6 +63,8 @@ export class RoomDeck extends EventEmitter {
     this.subscriptions = [];
     this.autoConfiguring = false;
     this.autoFindTimer = null;
+    this.scheduleTimer = null;
+    this.scheduleRuns = new Set();
     // Injected mock devices (tests) skip the automatic LAN search.
     this.autoDiscoverDevices = !(components.tv || components.onkyo);
   }
@@ -97,9 +99,62 @@ export class RoomDeck extends EventEmitter {
       this.subscriptions.push(() => this.logger.off?.('entry', onEntry));
     }
     this.logger?.log('info', 'bridge', `RoomDeck ${this.version} bridge started.`);
+    this._startScheduler();
     if (this.autoDiscoverDevices && this.cfg.devices.autoFind !== false && (!this.cfg.devices.tv.host || !this.cfg.devices.onkyo.host)) {
       this.autoConfigureDevices().then(() => this._scheduleAutoFind()).catch(() => {});
     }
+  }
+
+  /** Check routine schedules once a minute. Runs each scheduled routine at most once per minute. */
+  _startScheduler() {
+    if (this.scheduleTimer) return;
+    this.scheduleTimer = setInterval(() => {
+      try { this._tickSchedules(); } catch { /* keep the bridge alive */ }
+    }, 20000);
+    this.scheduleTimer.unref?.();
+  }
+
+  _tickSchedules() {
+    if (!this.started) return;
+    const now = new Date(this.now());
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const day = now.getDay();
+    const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    for (const routine of this.cfg.routines || []) {
+      const s = routine.schedule;
+      if (!s?.enabled || s.time !== hhmm) continue;
+      if (Array.isArray(s.days) && s.days.length && !s.days.includes(day)) continue;
+      const key = `${routine.id}:${dateKey}:${hhmm}`;
+      if (this.scheduleRuns.has(key)) continue;
+      this.scheduleRuns.add(key);
+      if (this.scheduleRuns.size > 200) this.scheduleRuns = new Set([...this.scheduleRuns].slice(-100));
+      this._runRoutine(routine, 'schedule').catch(() => {});
+    }
+  }
+
+  async _runRoutine(routine, source = 'manual') {
+    if (!routine) throw new Error('Routine not found.');
+    const steps = Array.isArray(routine.steps) ? routine.steps : [];
+    if (!steps.length) throw new Error('This routine has no steps yet.');
+    let ran = 0;
+    const errors = [];
+    for (const step of steps) {
+      if (step.delayMs > 0) {
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, Math.min(step.delayMs, 5000));
+          t.unref?.();
+        });
+      }
+      try {
+        await this.handleAction(step.action, step.payload || {});
+        ran += 1;
+      } catch (err) {
+        errors.push(`${step.action}: ${err?.message || err}`);
+      }
+    }
+    this.logger?.log(errors.length ? 'warn' : 'info', 'routine',
+      `Routine "${routine.name}" (${source}) ran ${ran}/${steps.length} step(s).${errors.length ? ` ${errors[0]}` : ''}`);
+    return { ran, total: steps.length, errors };
   }
 
   /** Retry the local device search every minute while a TV or receiver address is still missing. */
@@ -172,6 +227,8 @@ export class RoomDeck extends EventEmitter {
     if (this.restartTimer) clearTimeout(this.restartTimer);
     if (this.autoFindTimer) clearTimeout(this.autoFindTimer);
     this.autoFindTimer = null;
+    if (this.scheduleTimer) clearInterval(this.scheduleTimer);
+    this.scheduleTimer = null;
     this.broadcastTimer = null;
     this.autoApplyTimer = null;
     this.restartTimer = null;
@@ -398,13 +455,24 @@ export class RoomDeck extends EventEmitter {
         this.onkyo.power(Boolean(p.on));
         return {};
 
-      case 'onkyo.volume':
-        this.onkyo.setVolume(Number(p.level));
+      case 'onkyo.volume': {
+        const limit = Number(this.cfg.devices.onkyo.volumeLimit ?? 100);
+        const level = Math.min(Number(p.level), limit);
+        this.onkyo.setVolume(Math.max(0, level));
         return {};
+      }
 
-      case 'onkyo.volumeStep':
-        this.onkyo.stepVolume(Number(p.delta) || 0);
+      case 'onkyo.volumeStep': {
+        const limit = Number(this.cfg.devices.onkyo.volumeLimit ?? 100);
+        const current = Number(this.onkyo.snapshot?.()?.volume);
+        const delta = Number(p.delta) || 0;
+        if (Number.isFinite(current) && current + delta > limit) {
+          this.onkyo.setVolume(limit);
+        } else {
+          this.onkyo.stepVolume(delta);
+        }
         return {};
+      }
 
       case 'onkyo.mute':
         this.onkyo.mute(typeof p.on === 'boolean' ? p.on : undefined);
@@ -469,6 +537,68 @@ export class RoomDeck extends EventEmitter {
           config: publicConfig(this.cfg),
           discovery: { ...this.discovery }
         };
+      }
+
+      /* ---------------- Routines, schedules, widgets, backup ---------------- */
+
+      case 'routine.run': {
+        const routine = (this.cfg.routines || []).find((r) => r.id === String(p.routineId || p.id || ''));
+        if (!routine) throw new Error('Routine not found.');
+        return this._runRoutine(routine, 'manual');
+      }
+
+      case 'routine.save': {
+        const input = p.routine && typeof p.routine === 'object' ? p.routine : null;
+        if (!input) throw new Error('Routine is missing.');
+        const current = structuredClone(this.cfg.routines || []);
+        const id = String(input.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || `r${Date.now().toString(36)}`;
+        const item = { ...input, id };
+        const index = current.findIndex((r) => r.id === id);
+        if (index >= 0) current[index] = item;
+        else current.push(item);
+        const routines = cleanRoutines(current);
+        const old = this.cfg;
+        this.cfg = { ...this.cfg, routines };
+        saveConfig(this.cfg, this.dataDir);
+        await this._applyConfig(old, this.cfg);
+        const saved = routines.find((r) => r.id === id);
+        this.logger?.log('info', 'routine', `Routine "${saved.name}" saved${saved.schedule.enabled ? ` for ${saved.schedule.time}` : ''}.`);
+        this.broadcastState();
+        return { routine: saved, routines };
+      }
+
+      case 'routine.delete': {
+        const id = String(p.routineId || p.id || '');
+        const routines = (this.cfg.routines || []).filter((r) => r.id !== id);
+        if (routines.length === (this.cfg.routines || []).length) throw new Error('Routine not found.');
+        this.cfg = { ...this.cfg, routines };
+        saveConfig(this.cfg, this.dataDir);
+        this.broadcastState();
+        return { routines };
+      }
+
+      case 'config.backup':
+        return {
+          backup: {
+            app: 'RoomDeck',
+            version: this.version,
+            savedAt: new Date(this.now()).toISOString(),
+            config: publicConfig(this.cfg)
+          }
+        };
+
+      case 'config.restore': {
+        const backup = p.backup && typeof p.backup === 'object' ? p.backup : null;
+        const inner = backup?.config && typeof backup.config === 'object' ? backup.config : backup;
+        if (!inner) throw new Error('Paste a RoomDeck backup first.');
+        const old = this.cfg;
+        const next = applyConfigPatch(this.cfg, backupToPatch(inner));
+        this.cfg = next;
+        saveConfig(next, this.dataDir);
+        await this._applyConfig(old, next);
+        this.logger?.log('info', 'settings', 'Settings restored from backup.');
+        this.broadcastState();
+        return { config: publicConfig(this.cfg) };
       }
 
       case 'discover.start': {

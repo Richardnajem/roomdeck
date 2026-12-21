@@ -4,6 +4,11 @@
   "description": "Local, OLED-safe remote for the Acer Predator PC, Samsung UA85S9AR TV and Onkyo TX-NR626 receiver.",
   "id": "/",
   "start_url": "/",
+  "shortcuts": [
+    { "name": "Remote Mouse", "short_name": "Mouse", "url": "/?tab=pc", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "TV Remote", "short_name": "TV", "url": "/?tab=tv", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Onkyo Remote", "short_name": "Onkyo", "url": "/?tab=onkyo", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
+  ],
   "scope": "/",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],

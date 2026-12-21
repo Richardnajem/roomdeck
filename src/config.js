@@ -26,6 +26,8 @@ export function defaultConfig() {
   return {
     pairCode: null,
     tokenHash: null,
+    routines: [],
+    pairedAt: null,
     devices: {
       autoFind: true,
       tv: {
@@ -40,10 +42,12 @@ export function defaultConfig() {
         name: 'Onkyo TX-NR626',
         host: '',
         port: 60128,
-        volumeMax: 80
+        volumeMax: 80,
+        volumeLimit: 100
       },
       pc: {
-        name: 'Acer Predator Helios Neo 16S AI'
+        name: 'Acer Predator Helios Neo 16S AI',
+        mac: ''
       }
     },
     ui: {
@@ -53,7 +57,10 @@ export function defaultConfig() {
       haptics: true,
       pointerSpeed: 1,
       autoUpdate: true,
-      autoReconnect: true
+      autoReconnect: true,
+      design: 'classic',
+      widgets: { status: true, routines: true, media: true },
+      checklistDone: false
     },
     update: {
       feedUrl: ''
@@ -71,17 +78,24 @@ function mergeConfig(raw) {
   const devices = input.devices && typeof input.devices === 'object' ? input.devices : {};
   const ui = input.ui && typeof input.ui === 'object' ? input.ui : {};
   const update = input.update && typeof input.update === 'object' ? input.update : {};
+  const uiMerged = { ...base.ui, ...ui };
+  uiMerged.widgets = { ...base.ui.widgets, ...(ui.widgets && typeof ui.widgets === 'object' ? ui.widgets : {}) };
+  if (!['classic', 'art', 'neon', 'big'].includes(uiMerged.design)) uiMerged.design = 'classic';
+  let routines = [];
+  try { routines = cleanRoutines(Array.isArray(input.routines) ? input.routines : []); } catch { routines = []; }
   return {
     ...base,
     pairCode: typeof input.pairCode === 'string' ? input.pairCode : null,
     tokenHash: typeof input.tokenHash === 'string' ? input.tokenHash : null,
+    pairedAt: typeof input.pairedAt === 'string' ? input.pairedAt : null,
+    routines,
     devices: {
       autoFind: typeof devices.autoFind === 'boolean' ? devices.autoFind : base.devices.autoFind,
       tv: { ...base.devices.tv, ...(devices.tv || {}) },
       onkyo: { ...base.devices.onkyo, ...(devices.onkyo || {}) },
       pc: { ...base.devices.pc, ...(devices.pc || {}) }
     },
-    ui: { ...base.ui, ...ui },
+    ui: uiMerged,
     update: { ...base.update, ...update }
   };
 }
@@ -131,9 +145,64 @@ export function publicConfig(cfg) {
       onkyo: { ...cfg.devices.onkyo },
       pc: { ...cfg.devices.pc }
     },
-    ui: { ...cfg.ui },
-    update: { feedUrl: cfg.update?.feedUrl || '' }
+    ui: { ...cfg.ui, widgets: { ...cfg.ui.widgets } },
+    update: { feedUrl: cfg.update?.feedUrl || '' },
+    routines: structuredClone(cfg.routines || []),
+    pairedAt: cfg.pairedAt || null
   };
+}
+
+const ROUTINE_ACTIONS = new Set([
+  'pc.media', 'pc.volume', 'pc.key', 'pc.launch', 'pc.power',
+  'tv.key', 'tv.wake', 'tv.app',
+  'onkyo.power', 'onkyo.volume', 'onkyo.volumeStep', 'onkyo.mute', 'onkyo.input', 'onkyo.mode', 'onkyo.modeStep',
+  'onkyo.zone2.power', 'onkyo.zone2.volume', 'onkyo.zone2.mute', 'onkyo.zone2.input'
+]);
+
+/** Validate a list of routines (steps + optional schedule) from the phone. */
+export function cleanRoutines(list) {
+  if (!Array.isArray(list)) throw new Error('Routines must be a list.');
+  if (list.length > 40) throw new Error('Keep up to 40 routines.');
+  const seen = new Set();
+  return list.map((raw, i) => {
+    if (!raw || typeof raw !== 'object') throw new Error('Routine is not valid.');
+    let id = String(raw.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || `r${Date.now().toString(36)}${i}`;
+    while (seen.has(id)) id = `${id}x`;
+    seen.add(id);
+    const name = String(raw.name || 'Routine').trim().slice(0, 50) || 'Routine';
+    const steps = Array.isArray(raw.steps) ? raw.steps : [];
+    if (steps.length > 20) throw new Error('Keep up to 20 steps per routine.');
+    const cleanSteps = steps.map((step) => {
+      const action = String(step?.action || '');
+      if (!ROUTINE_ACTIONS.has(action)) throw new Error(`Routine step "${action}" is not allowed.`);
+      const payload = step && typeof step.payload === 'object' && !Array.isArray(step.payload) ? { ...step.payload } : {};
+      if (action === 'pc.power' && !['lock', 'sleep', 'monitoroff'].includes(String(payload.power))) {
+        throw new Error('Routines can only Lock, Sleep or turn the monitor off.');
+      }
+      return { action, payload, delayMs: Math.max(0, Math.min(5000, Math.round(Number(step?.delayMs) || 0))) };
+    });
+    const sched = raw.schedule && typeof raw.schedule === 'object' ? raw.schedule : {};
+    const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(sched.time || '')) ? String(sched.time) : '07:00';
+    const days = Array.isArray(sched.days)
+      ? [...new Set(sched.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort()
+      : [0, 1, 2, 3, 4, 5, 6];
+    return { id, name, steps: cleanSteps, schedule: { enabled: Boolean(sched.enabled), time, days: days.length ? days : [0, 1, 2, 3, 4, 5, 6] } };
+  });
+}
+
+/** Turn a backup object back into a settings patch. */
+export function backupToPatch(backupConfig) {
+  if (!backupConfig || typeof backupConfig !== 'object') throw new Error('Backup is not valid.');
+  const d = backupConfig.devices && typeof backupConfig.devices === 'object' ? backupConfig.devices : {};
+  const patch = {};
+  if (d.autoFind !== undefined) patch.autoFind = Boolean(d.autoFind);
+  if (d.tv) patch.tv = { ...d.tv };
+  if (d.onkyo) patch.onkyo = { ...d.onkyo };
+  if (d.pc) patch.pc = { ...d.pc };
+  if (backupConfig.ui) patch.ui = { ...backupConfig.ui };
+  if (backupConfig.update) patch.update = { ...backupConfig.update };
+  if (Array.isArray(backupConfig.routines)) patch.routines = backupConfig.routines;
+  return patch;
 }
 
 const HOST_RE = /^(?=.{1,253}$)([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
@@ -202,10 +271,16 @@ export function applyConfigPatch(cfg, patch) {
       if (max !== 80 && max !== 100) throw new Error('Onkyo volume scale must be 0–80 or 0–100.');
       next.devices.onkyo.volumeMax = max;
     }
+    if ('volumeLimit' in onkyo) {
+      const limit = Number(onkyo.volumeLimit);
+      if (!Number.isFinite(limit) || limit < 20 || limit > 100) throw new Error('Volume limit must be between 20 and 100.');
+      next.devices.onkyo.volumeLimit = Math.round(limit);
+    }
   }
 
   if (patch.pc && typeof patch.pc === 'object') {
     if ('name' in patch.pc) next.devices.pc.name = String(patch.pc.name).trim().slice(0, 80) || 'Windows PC';
+    if ('mac' in patch.pc) next.devices.pc.mac = cleanMac(patch.pc.mac);
   }
 
   if (patch.ui && typeof patch.ui === 'object') {
@@ -220,8 +295,14 @@ export function applyConfigPatch(cfg, patch) {
       if (![60, 75, 85].includes(v)) throw new Error('Dim level must be 60, 75 or 85 percent.');
       next.ui.dimLevel = v;
     }
-    for (const key of ['keepAwake', 'haptics', 'autoUpdate', 'autoReconnect']) {
+    for (const key of ['keepAwake', 'haptics', 'autoUpdate', 'autoReconnect', 'checklistDone']) {
       if (key in ui) next.ui[key] = Boolean(ui[key]);
+    }
+    if ('design' in ui) next.ui.design = pickEnum(ui.design, ['classic', 'art', 'neon', 'big'], 'Design');
+    if (ui.widgets && typeof ui.widgets === 'object') {
+      for (const key of ['status', 'routines', 'media']) {
+        if (key in ui.widgets) next.ui.widgets[key] = Boolean(ui.widgets[key]);
+      }
     }
     if ('pointerSpeed' in ui) {
       const v = Number(ui.pointerSpeed);
@@ -235,6 +316,8 @@ export function applyConfigPatch(cfg, patch) {
     if (url && !/^https:\/\//i.test(url)) throw new Error('Update feed must be an https:// URL or empty.');
     next.update.feedUrl = url.slice(0, 500);
   }
+
+  if ('routines' in patch) next.routines = cleanRoutines(patch.routines);
 
   return next;
 }

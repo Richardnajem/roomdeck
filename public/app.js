@@ -47,10 +47,13 @@ function blankState() {
         autoFind: true,
         pc: { name: 'Acer Predator Helios Neo 16S AI' },
         tv: { name: 'Samsung UA85S9AR', subtitle: 'One Connect Box', host: '', protocol: 'auto', port: null, mac: '' },
-        onkyo: { name: 'Onkyo TX-NR626', host: '', port: 60128, volumeMax: 80 }
+        onkyo: { name: 'Onkyo TX-NR626', host: '', port: 60128, volumeMax: 80, volumeLimit: 100 },
+        pc: { name: 'Acer Predator Helios Neo 16S AI', mac: '' }
       },
-      ui: { autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true, autoReconnect: true },
-      update: { feedUrl: '' }
+      ui: { autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true, autoReconnect: true, design: 'classic', widgets: { status: true, routines: true, media: true }, checklistDone: false },
+      update: { feedUrl: '' },
+      routines: [],
+      pairedAt: null
     },
     pc: { available: true, ready: false, backend: 'builtin', host: '', remoteMouse: { running: false, version: null }, lastError: null },
     tv: { configured: false, protocol: 'auto', activeProtocol: null, host: '', port: null, connected: false, pairing: false, power: null, lastError: null },
@@ -131,7 +134,51 @@ let modalOpen = false;
 let logEntries = [];
 let unreadLogs = 0;
 let discoveryWasRunning = false;
-let currentTab = ['pc', 'tv', 'onkyo'].includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : 'pc';
+const URL_TAB = (() => {
+  try { const t = new URLSearchParams(location.search).get('tab'); return ['pc', 'tv', 'onkyo'].includes(t) ? t : ''; } catch { return ''; }
+})();
+let currentTab = URL_TAB || (['pc', 'tv', 'onkyo'].includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : 'pc');
+let routineDraft = null;
+let offlineQueue = [];
+const DESIGNS = [
+  ['classic', 'Classic', 'The original black OLED look.'],
+  ['art', 'Warm art', 'Soft rounded cards with warm colour glows.'],
+  ['neon', 'Neon', 'Thin glowing outlines and sharper corners.'],
+  ['big', 'Big buttons', 'Larger controls for easy use in the dark.']
+];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ROUTINE_STEPS = [
+  ['PC Play / Pause', 'pc.media', { media: 'playpause' }],
+  ['PC Next track', 'pc.media', { media: 'next' }],
+  ['PC Previous track', 'pc.media', { media: 'previous' }],
+  ['PC Volume up', 'pc.volume', { direction: 'up' }],
+  ['PC Volume down', 'pc.volume', { direction: 'down' }],
+  ['PC Mute', 'pc.volume', { direction: 'mute' }],
+  ['PC Lock', 'pc.power', { power: 'lock' }],
+  ['PC Monitor off', 'pc.power', { power: 'monitoroff' }],
+  ['PC Sleep', 'pc.power', { power: 'sleep' }],
+  ['PC Browser', 'pc.launch', { preset: 'browser' }],
+  ['TV Power', 'tv.key', { key: 'power' }],
+  ['TV Home', 'tv.key', { key: 'home' }],
+  ['TV Back', 'tv.key', { key: 'back' }],
+  ['TV Volume up', 'tv.key', { key: 'volup' }],
+  ['TV Volume down', 'tv.key', { key: 'voldown' }],
+  ['Onkyo On', 'onkyo.power', { on: true }],
+  ['Onkyo Standby', 'onkyo.power', { on: false }],
+  ['Onkyo Mute', 'onkyo.mute', {}],
+  ['Onkyo Volume +2', 'onkyo.volumeStep', { delta: 2 }],
+  ['Onkyo Volume -2', 'onkyo.volumeStep', { delta: -2 }],
+  ['Onkyo Input: TV/CD', 'onkyo.input', { code: '23' }],
+  ['Onkyo Input: PC', 'onkyo.input', { code: '05' }],
+  ['Onkyo Input: BD/DVD', 'onkyo.input', { code: '10' }],
+  ['Onkyo Input: NET', 'onkyo.input', { code: '27' }]
+];
+const QUEUEABLE = new Set([
+  'pc.click', 'pc.key', 'pc.media', 'pc.volume', 'pc.launch', 'pc.power',
+  'tv.key', 'tv.wake', 'tv.app',
+  'onkyo.power', 'onkyo.volume', 'onkyo.volumeStep', 'onkyo.mute', 'onkyo.input', 'onkyo.mode', 'onkyo.modeStep',
+  'onkyo.zone2.power', 'onkyo.zone2.volume', 'onkyo.zone2.mute', 'onkyo.zone2.input'
+]);
 let stickyMods = new Set();
 let appUpdateReady = false;
 let swHadController = false;
@@ -266,6 +313,14 @@ function connectWS() {
     if (ws !== socket) return;
     retries = 0;
     setConn('online');
+    if (offlineQueue.length) {
+      const queued = offlineQueue;
+      offlineQueue = [];
+      for (const item of queued) {
+        try { socket.send(JSON.stringify({ action: item.action, ...item.payload })); } catch { /* ignore */ }
+      }
+      toast(`${queued.length} queued command${queued.length > 1 ? 's' : ''} sent.`);
+    }
     if (staleDrag) {
       staleDrag = false;
       try { socket.send(JSON.stringify({ action: 'pc.click', button: 'left', click: 'up' })); } catch { /* ignore */ }
@@ -356,6 +411,12 @@ function handleMessage(msg) {
 function sendAction(action, payload = {}, { quiet = false, timeout = 9000 } = {}) {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
+      if (QUEUEABLE.has(action) && !DESKTOP_APP && token && offlineQueue.length < 12) {
+        offlineQueue.push({ action, payload });
+        if (!quiet) toast('Bridge offline. Command queued and sent on reconnect.');
+        resolve(null);
+        return;
+      }
       const err = new Error('Bridge is offline. Check Wi-Fi and try again.');
       if (!quiet) toast(err.message, true);
       reject(err);
@@ -943,6 +1004,31 @@ function openSheet(name, options = {}) {
         <button class="key-btn onkyo" type="button" data-action="onkyo-raw-fill" data-cmd="ZPWQSTN">Query Zone 2</button>
       </div>
       <p class="sheet-note">A wrong or unsupported command is ignored by the receiver. State comes back from the receiver's reply.</p>`;
+  } else if (name === 'widgets') {
+    heading = 'Widgets & design';
+    const w = state.config?.ui?.widgets || {};
+    const design = state.config?.ui?.design || 'classic';
+    html = `
+      <div class="section-label">Design for all remotes</div>
+      <div class="design-grid">
+        ${DESIGNS.map(([id, label, desc]) => `
+          <button class="design-card${design === id ? ' is-active' : ''}" type="button" data-action="set-design" data-design="${id}">
+            <span class="design-swatch sw-${id}"></span>
+            <strong>${label}</strong><small>${desc}</small>
+          </button>`).join('')}
+      </div>
+      <p class="sheet-note">The design changes the Remote Mouse, TV Remote and Onkyo Remote tabs together.</p>
+      <div class="section-label">Widgets on every tab</div>
+      <label class="inline-toggle"><span>Status strip<small>Shows if the PC, TV and receiver are ready. Tap to switch tab.</small></span><input id="wgStatus" class="switch" type="checkbox" data-widget="status"${w.status !== false ? ' checked' : ''}></label>
+      <label class="inline-toggle"><span>Routines strip<small>One-tap buttons for your routines on every tab.</small></span><input id="wgRoutines" class="switch" type="checkbox" data-widget="routines"${w.routines !== false ? ' checked' : ''}></label>
+      <label class="inline-toggle"><span>Media remote<small>Playback and PC volume on the Remote Mouse tab.</small></span><input id="wgMedia" class="switch" type="checkbox" data-widget="media"${w.media !== false ? ' checked' : ''}></label>
+      <div class="btn-row">
+        <button class="btn" type="button" data-action="open-sheet" data-sheet="routines"><svg class="icon tiny-icon"><use href="#i-star"/></svg>Routines & schedules</button>
+      </div>
+      <p class="sheet-note">Use the switches above to add or remove a widget. Each switch saves at once.</p>`;
+  } else if (name === 'routines') {
+    heading = 'Routines & schedules';
+    html = routinesTemplate();
   } else if (name === 'settings') {
     heading = 'Settings';
     html = settingsTemplate();
@@ -979,6 +1065,11 @@ function openSheet(name, options = {}) {
     bindSettingsControls();
     syncInstallArea();
   }
+  if (name === 'widgets') {
+    body.querySelectorAll('input[data-widget]').forEach((box) => {
+      box.addEventListener('change', () => updateWidgets({ [box.dataset.widget]: box.checked }));
+    });
+  }
   if (name === 'keyboard') {
     setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 120);
   }
@@ -988,6 +1079,7 @@ function openSheet(name, options = {}) {
 
 function closeSheet() {
   openSheetName = null;
+  routineDraft = null;
   const backdrop = $('sheetBackdrop');
   backdrop.classList.add('hidden');
   backdrop.setAttribute('aria-hidden', 'true');
@@ -1022,6 +1114,85 @@ function confirmModal(title, text, confirmLabel = 'Confirm') {
 /* ------------------------------------------------------------------ */
 /* Settings templates                                                  */
 /* ------------------------------------------------------------------ */
+
+function routinesTemplate() {
+  const routines = state.config?.routines || [];
+  const draft = routineDraft;
+  const sched = draft?.schedule || { enabled: false, time: '07:00', days: [0, 1, 2, 3, 4, 5, 6] };
+  const editor = draft ? `
+    <div class="setting-card routine-editor">
+      <h3>${draft.id ? 'Edit routine' : 'New routine'}</h3>
+      <div class="field full" style="margin-top:9px"><label for="routineName">Name</label><input id="routineName" class="input" maxlength="50" placeholder="Movie night" value="${esc(draft.name || '')}"></div>
+      <div class="section-label">Steps</div>
+      <div id="routineSteps">
+        ${(draft.steps || []).length ? draft.steps.map((step, i) => `<div class="routine-step"><span>${esc(stepLabel(step))}</span><button class="icon-btn tiny" type="button" data-action="routine-step-remove" data-index="${i}" aria-label="Remove step"><svg class="icon tiny-icon"><use href="#i-x"/></svg></button></div>`).join('') : '<p class="sheet-note">No steps yet. Add one below.</p>'}
+      </div>
+      <div class="field-row" style="margin-top:8px">
+        <select id="routineStepSelect" class="input">${ROUTINE_STEPS.map((s, i) => `<option value="${i}">${esc(s[0])}</option>`).join('')}</select>
+        <button class="btn" type="button" data-action="routine-step-add">Add</button>
+      </div>
+      <div class="section-label">Schedule (optional)</div>
+      <label class="inline-toggle"><span>Run automatically<small>Runs on the chosen days at this time. The PC bridge must be on.</small></span><input id="routineSchedOn" class="switch" type="checkbox"${sched.enabled ? ' checked' : ''}></label>
+      <div class="field-row" style="margin-top:6px">
+        <input id="routineTime" class="input" type="time" value="${esc(sched.time || '07:00')}">
+      </div>
+      <div class="day-row">
+        ${WEEKDAYS.map((label, d) => `<button class="day-chip${(sched.days || []).includes(d) ? ' is-active' : ''}" type="button" data-action="routine-day" data-day="${d}">${label}</button>`).join('')}
+      </div>
+      <div class="btn-row">
+        <button class="btn primary" type="button" data-action="routine-save">Save routine</button>
+        <button class="btn ghost" type="button" data-action="routine-cancel">Cancel</button>
+        ${draft.id ? `<button class="btn danger" type="button" data-action="routine-delete" data-id="${esc(draft.id)}">Delete</button>` : ''}
+      </div>
+    </div>` : '';
+  return `
+    <p class="sheet-note">A routine runs several commands with one tap. Add a time to run it every day by itself.</p>
+    <button class="btn primary wide" type="button" data-action="routine-new"><svg class="icon tiny-icon"><use href="#i-star"/></svg>New routine</button>
+    ${editor}
+    <div class="section-label">Saved routines</div>
+    ${routines.length ? routines.map((r) => `
+      <div class="result-row routine-row">
+        <div><strong>${esc(r.name)}</strong><small>${r.steps?.length || 0} step${(r.steps?.length || 0) === 1 ? '' : 's'} · ${r.schedule?.enabled ? `every ${scheduleDays(r.schedule)} at ${esc(r.schedule.time)}` : 'no schedule'}</small></div>
+        <span class="routine-actions">
+          <button class="btn small primary" type="button" data-action="routine-run" data-id="${esc(r.id)}">Run</button>
+          <button class="btn small" type="button" data-action="routine-edit" data-id="${esc(r.id)}">Edit</button>
+        </span>
+      </div>`).join('') : '<div class="empty-state">No routines yet. Tap New routine to add one.</div>'}`;
+}
+
+function scheduleDays(sched) {
+  const days = Array.isArray(sched?.days) ? [...sched.days].sort() : [];
+  if (days.length >= 7) return 'day';
+  if (days.join(',') === '1,2,3,4,5') return 'weekday';
+  if (days.join(',') === '0,6') return 'weekend';
+  return days.map((d) => WEEKDAYS[d]).join(', ') || 'day';
+}
+
+function stepLabel(step) {
+  const preset = ROUTINE_STEPS.find((s) => s[1] === step.action && JSON.stringify(s[2]) === JSON.stringify(step.payload || {}));
+  if (preset) return preset[0];
+  return `${step.action} ${JSON.stringify(step.payload || {})}`;
+}
+
+function rerenderRoutinesSheet() {
+  if (openSheetName !== 'routines') return;
+  $('sheetBody').innerHTML = routinesTemplate();
+}
+
+function readRoutineForm() {
+  if (!routineDraft) return null;
+  const name = $('routineName')?.value.trim() || routineDraft.name || 'Routine';
+  const enabled = Boolean($('routineSchedOn')?.checked);
+  const time = $('routineTime')?.value || routineDraft.schedule?.time || '07:00';
+  return { ...routineDraft, name, schedule: { enabled, time, days: routineDraft.schedule?.days || [0, 1, 2, 3, 4, 5, 6] } };
+}
+
+async function updateWidgets(patch) {
+  try {
+    await sendAction('config.save', { patch: { ui: { widgets: patch } } }, { quiet: true });
+    haptic(5);
+  } catch { /* toast handled */ }
+}
 
 function options(list, current) {
   return list.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(current) ? ' selected' : ''}>${esc(label)}</option>`).join('');
@@ -1077,7 +1248,9 @@ function settingsTemplate() {
         <div class="field full"><label for="setOnkyoHost">Receiver IP address</label><input id="setOnkyoHost" class="input" inputmode="decimal" placeholder="192.168.1.60" value="${esc(onkyo.host)}"></div>
         <div class="field"><label for="setOnkyoPort">eISCP port</label><input id="setOnkyoPort" class="input" inputmode="numeric" value="${esc(onkyo.port)}"></div>
         <div class="field"><label for="setOnkyoVolMax">Volume scale</label><select id="setOnkyoVolMax" class="input">${options([['80', '0–80 (TX-NR626 default)'], ['100', '0–100']], onkyo.volumeMax)}</select></div>
+        <div class="field"><label for="setOnkyoVolLimit">Volume limit</label><select id="setOnkyoVolLimit" class="input">${options([['100', '100% (no limit)'], ['80', '80% max'], ['70', '70% max'], ['60', '60% max'], ['50', '50% max'], ['40', '40% max']], onkyo.volumeLimit ?? 100)}</select></div>
       </div>
+      <p class="card-sub">The volume slider and the buttons stop at this limit.</p>
       <p class="card-sub">The receiver must be on Wi-Fi/Ethernet. Turn on <strong>Network Standby</strong> in its setup so it can wake from the app. If the Onkyo Remote app is connected, close it and wait a minute before RoomDeck connects.</p>
     </div>
 
@@ -1123,9 +1296,35 @@ function settingsTemplate() {
     </div>
 
     <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-widget"/></svg>Design & widgets</h3>
+      <div class="form-grid">
+        <div class="field full"><label for="setDesign">Design for all remotes</label><select id="setDesign" class="input">${options(DESIGNS.map(([id, label]) => [id, label]), ui.design || 'classic')}</select></div>
+      </div>
+      <div class="btn-row">
+        <button class="btn small" type="button" data-action="open-sheet" data-sheet="widgets"><svg class="icon tiny-icon"><use href="#i-widget"/></svg>Widgets</button>
+        <button class="btn small" type="button" data-action="open-sheet" data-sheet="routines"><svg class="icon tiny-icon"><use href="#i-star"/></svg>Routines & schedules</button>
+      </div>
+      <p class="card-sub">Pick a design for the Remote Mouse, TV and Onkyo tabs. Add or remove widgets such as the status strip and the media remote.</p>
+    </div>
+
+    <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-download"/></svg>Backup & restore</h3>
+      <p class="card-sub">Copy your settings, routines and widgets as text. Paste a backup here to restore it on this bridge.</p>
+      <div class="btn-row">
+        <button class="btn small" type="button" data-action="backup-copy">Copy backup</button>
+        <button class="btn small" type="button" data-action="backup-restore">Restore from text</button>
+      </div>
+      <textarea id="backupBox" class="input backup-box" rows="3" placeholder="Paste a RoomDeck backup here…"></textarea>
+    </div>
+
+    <div class="setting-card">
       <h3><svg class="icon"><use href="#i-activity"/></svg>This phone</h3>
+      <div class="status-line"><span>Paired</span><span>${state.config?.pairedAt ? esc(new Date(state.config.pairedAt).toLocaleString()) : 'This phone'}</span></div>
       <p class="card-sub">Only this phone (or the newest pairing) can send commands. The pairing code stays on the PC and is never sent to the phone.</p>
-      <div class="btn-row"><button class="btn small danger" type="button" data-action="forget-phone">Forget this phone</button></div>
+      <div class="btn-row">
+        <button class="btn small" type="button" data-action="checklist-show">Show setup checklist</button>
+        <button class="btn small danger" type="button" data-action="forget-phone">Forget this phone</button>
+      </div>
     </div>
     <div style="height:6px"></div>`;
 }
@@ -1213,10 +1412,11 @@ function readSettingsForm() {
   const checked = (id) => Boolean($(id)?.checked);
   return {
     tv: { host: val('setTvHost'), protocol: val('setTvProtocol'), port: val('setTvPort') === '' ? '' : Number(val('setTvPort')), mac: val('setTvMac') },
-    onkyo: { host: val('setOnkyoHost'), port: Number(val('setOnkyoPort') || 0), volumeMax: Number(val('setOnkyoVolMax')) },
+    onkyo: { host: val('setOnkyoHost'), port: Number(val('setOnkyoPort') || 0), volumeMax: Number(val('setOnkyoVolMax')), volumeLimit: Number(val('setOnkyoVolLimit') || 100) },
     pc: { name: val('setPcName') },
     autoFind: checked('chkAutoFind'),
     ui: {
+      design: val('setDesign') || 'classic',
       autoDimSeconds: Number(val('setAutoDim')),
       dimLevel: Number(val('setDimLevel')),
       pointerSpeed: Number(val('setPointerSpeed')),
@@ -1453,10 +1653,93 @@ function render() {
     }
   }
 
+  document.body.dataset.design = c.ui?.design || 'classic';
+  if ($('onkyoSlider')) $('onkyoSlider').max = String(c.devices.onkyo.volumeLimit ?? 100);
+  if ($('zone2Slider')) $('zone2Slider').max = String(c.devices.onkyo.volumeLimit ?? 100);
+  renderWidgets();
+  renderChecklist();
   renderBanners();
   renderDiscovery();
   if (openSheetName === 'onkyo-more') { /* leave the input alone */ }
   void u;
+}
+
+/* ------------------------------------------------------------------ */
+/* Widgets (status strip, routines strip, media remote) + checklist    */
+/* ------------------------------------------------------------------ */
+
+function renderWidgets() {
+  const w = state.config?.ui?.widgets || {};
+  const statusHtml = w.status !== false ? `
+    <div class="widget status-widget">
+      <button class="status-item" type="button" data-action="tab" data-tab="pc"><i class="dot ${state.pc?.ready ? 'on' : state.pc?.available === false ? 'off' : state.pc?.lastError ? 'off' : 'wait'}"></i><span>PC</span></button>
+      <button class="status-item" type="button" data-action="tab" data-tab="tv"><i class="dot ${state.tv?.connected ? 'on' : state.tv?.configured ? 'wait' : 'idle'}"></i><span>TV</span></button>
+      <button class="status-item" type="button" data-action="tab" data-tab="onkyo"><i class="dot ${state.onkyo?.connected ? (state.onkyo?.power === false ? 'wait' : 'on') : state.onkyo?.configured ? 'wait' : 'idle'}"></i><span>Receiver</span></button>
+    </div>` : '';
+  const routines = state.config?.routines || [];
+  const routinesHtml = w.routines !== false ? `
+    <div class="widget routines-widget">
+      <div class="widget-head">
+        <span class="widget-title"><svg class="icon tiny-icon"><use href="#i-star"/></svg>Routines</span>
+        <button class="widget-link" type="button" data-action="open-sheet" data-sheet="routines">Edit</button>
+      </div>
+      <div class="routine-strip">
+        ${routines.length ? routines.map((r) => `<button class="routine-chip" type="button" data-action="routine-run" data-id="${esc(r.id)}">${r.schedule?.enabled ? '<svg class="icon tiny-icon"><use href="#i-clock"/></svg>' : ''}${esc(r.name)}</button>`).join('')
+          : '<button class="routine-chip ghost" type="button" data-action="open-sheet" data-sheet="routines">+ Add a routine</button>'}
+      </div>
+    </div>` : '';
+  const mediaHtml = `
+    <div class="widget media-remote">
+      <div class="widget-head">
+        <span class="widget-title"><svg class="icon tiny-icon"><use href="#i-play"/></svg>Media remote</span>
+        <button class="widget-link" type="button" data-action="open-sheet" data-sheet="media">More</button>
+      </div>
+      <div class="media-main">
+        <button class="media-btn" type="button" data-action="pc-media" data-media="previous" aria-label="Previous">⏮</button>
+        <button class="media-btn play" type="button" data-action="pc-media" data-media="playpause" aria-label="Play or pause">⏯</button>
+        <button class="media-btn" type="button" data-action="pc-media" data-media="next" aria-label="Next">⏭</button>
+        <button class="media-btn" type="button" data-action="pc-media" data-media="stop" aria-label="Stop">⏹</button>
+      </div>
+      <div class="media-vol">
+        <button class="media-vol-btn" type="button" data-action="pc-volume" data-direction="down" aria-label="Volume down">−</button>
+        <button class="media-vol-btn accent" type="button" data-action="pc-volume" data-direction="mute">Mute</button>
+        <button class="media-vol-btn" type="button" data-action="pc-volume" data-direction="up" aria-label="Volume up">+</button>
+      </div>
+    </div>`;
+  for (const tab of ['pc', 'tv', 'onkyo']) {
+    const box = $(`widgets-${tab}`);
+    if (!box) continue;
+    const html = `${statusHtml}${routinesHtml}${tab === 'pc' && w.media !== false ? mediaHtml : ''}`;
+    if (box.dataset.sig !== html) {
+      box.innerHTML = html;
+      box.dataset.sig = html;
+    }
+  }
+}
+
+function renderChecklist() {
+  const box = $('checklist');
+  if (!box) return;
+  const ui = state.config?.ui || {};
+  const items = [
+    ['PC helper ready', Boolean(state.pc?.ready), state.pc?.ready ? 'Mouse, keyboard and media are ready.' : (state.pc?.lastError || 'Starting the PC helper on Windows…')],
+    ['TV address set', Boolean(state.config?.devices?.tv?.host), state.config?.devices?.tv?.host ? (state.tv?.connected ? 'Connected.' : 'Saved. Turn the TV on to connect.') : 'Find the TV IP in Settings.'],
+    ['Receiver address set', Boolean(state.config?.devices?.onkyo?.host), state.config?.devices?.onkyo?.host ? (state.onkyo?.connected ? 'Connected.' : 'Saved. Turn the receiver on to connect.') : 'Find the Onkyo IP in Settings.'],
+    ['Design and widgets chosen', Boolean(ui.checklistDone) || document.body.dataset.design !== undefined, 'Tap Widgets in the top bar to pick a design.'],
+    ['First phone setup done', true, 'Paired and connected. You can hide this list.']
+  ];
+  const allDone = items.every((i) => i[1]);
+  if (ui.checklistDone || allDone) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div class="card checklist-card">
+      <div class="checklist-head"><strong>First-run checklist</strong><button class="widget-link" type="button" data-action="checklist-hide">Hide</button></div>
+      ${items.map(([label, ok, note]) => `<div class="check-row"><i class="dot ${ok ? 'on' : 'wait'}"></i><div><strong>${esc(label)}</strong><small>${esc(note)}</small></div></div>`).join('')}
+    </div>`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2103,6 +2386,116 @@ async function handleActionClick(target) {
     case 'discovery-use': useDiscoveryResult(target); break;
     case 'settings-save': await saveSettings(); break;
 
+    case 'set-design': {
+      const design = target.dataset.design || 'classic';
+      document.body.dataset.design = design;
+      document.querySelectorAll('.design-card').forEach((c) => c.classList.toggle('is-active', c.dataset.design === design));
+      sendAction('config.save', { patch: { ui: { design } } }).then(() => { toast('Design saved.'); haptic(6); }).catch(() => {});
+      break;
+    }
+    case 'checklist-hide':
+      sendAction('config.save', { patch: { ui: { checklistDone: true } } }, { quiet: true }).catch(() => {});
+      break;
+    case 'checklist-show':
+      sendAction('config.save', { patch: { ui: { checklistDone: false } } }, { quiet: true }).then(() => { closeSheet(); toast('Checklist is back on the Remote Mouse tab.'); }).catch(() => {});
+      break;
+    case 'routine-run': {
+      haptic(8);
+      sendAction('routine.run', { routineId: target.dataset.id }, { timeout: 25000 }).then((res) => {
+        if (!res) return;
+        const errs = Array.isArray(res.errors) ? res.errors : [];
+        if (errs.length) toast(`Routine ran ${res.ran}/${res.total}. ${errs[0]}`, true);
+        else toast(`Routine ran (${res.ran} step${res.ran === 1 ? '' : 's'}).`);
+      }).catch(() => {});
+      break;
+    }
+    case 'routine-new':
+      routineDraft = { id: '', name: '', steps: [], schedule: { enabled: false, time: '07:00', days: [0, 1, 2, 3, 4, 5, 6] } };
+      rerenderRoutinesSheet();
+      setTimeout(() => $('routineName')?.focus({ preventScroll: true }), 60);
+      break;
+    case 'routine-edit': {
+      const r = (state.config?.routines || []).find((x) => x.id === target.dataset.id);
+      if (!r) break;
+      routineDraft = clone(r);
+      rerenderRoutinesSheet();
+      break;
+    }
+    case 'routine-cancel':
+      routineDraft = null;
+      rerenderRoutinesSheet();
+      break;
+    case 'routine-step-add': {
+      const preset = ROUTINE_STEPS[Number($('routineStepSelect')?.value || 0)];
+      if (!preset || !routineDraft) break;
+      routineDraft = readRoutineForm();
+      routineDraft.steps = [...(routineDraft.steps || []), { action: preset[1], payload: { ...preset[2] }, delayMs: 600 }];
+      rerenderRoutinesSheet();
+      haptic(5);
+      break;
+    }
+    case 'routine-step-remove': {
+      if (!routineDraft) break;
+      routineDraft = readRoutineForm();
+      routineDraft.steps = (routineDraft.steps || []).filter((_, i) => i !== Number(target.dataset.index));
+      rerenderRoutinesSheet();
+      break;
+    }
+    case 'routine-day': {
+      if (!routineDraft) break;
+      routineDraft = readRoutineForm();
+      const d = Number(target.dataset.day);
+      const days = new Set(routineDraft.schedule.days || []);
+      if (days.has(d)) days.delete(d); else days.add(d);
+      routineDraft.schedule.days = [...days].sort();
+      rerenderRoutinesSheet();
+      break;
+    }
+    case 'routine-save': {
+      const draft = readRoutineForm();
+      if (!draft) break;
+      if (!draft.name) { toast('Give the routine a name.', true); break; }
+      if (!draft.steps?.length) { toast('Add at least one step.', true); break; }
+      sendAction('routine.save', { routine: draft }, { timeout: 12000 }).then(() => {
+        routineDraft = null;
+        haptic(8);
+        toast('Routine saved.');
+        rerenderRoutinesSheet();
+      }).catch(() => {});
+      break;
+    }
+    case 'routine-delete': {
+      const id = target.dataset.id;
+      if (!id) break;
+      const yes = await confirmModal('Delete routine?', 'This removes the routine and its schedule.', 'Delete');
+      if (!yes) break;
+      sendAction('routine.delete', { routineId: id }).then(() => {
+        routineDraft = null;
+        toast('Routine deleted.');
+        rerenderRoutinesSheet();
+      }).catch(() => {});
+      break;
+    }
+    case 'backup-copy':
+      sendAction('config.backup').then(async (res) => {
+        const text = JSON.stringify(res?.backup ?? {}, null, 2);
+        const box = $('backupBox');
+        if (box) box.value = text;
+        try { await navigator.clipboard.writeText(text); toast('Backup copied. Keep it safe.'); }
+        catch { toast('Backup is in the text box. Select and copy it.'); }
+      }).catch(() => {});
+      break;
+    case 'backup-restore': {
+      const raw = $('backupBox')?.value.trim();
+      if (!raw) { toast('Paste a backup in the box first.', true); break; }
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch { toast('That is not valid backup text.', true); break; }
+      const yes = await confirmModal('Restore settings?', 'This replaces device addresses, design, widgets and routines with the backup.', 'Restore');
+      if (!yes) break;
+      sendAction('config.restore', { backup: parsed }, { timeout: 15000 }).then(() => { toast('Settings restored.'); closeSheet(); }).catch(() => {});
+      break;
+    }
+
     case 'install-app': await promptInstall(); break;
     case 'dim-now':
       closeSheet();
@@ -2203,7 +2596,14 @@ async function boot() {
     connectWS();
   };
   window.addEventListener('online', wakeReconnect);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeReconnect(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    wakeReconnect();
+    for (const id of ['bridgeUpdate', 'pairUpdate']) {
+      const btn = $(id);
+      if (btn && btn.textContent === 'Finish installing…') btn.textContent = 'Update app';
+    }
+  });
   $('pairCode')?.addEventListener('input', () => {
     const input = $('pairCode');
     input.value = input.value.replace(/\D/g, '').slice(0, 6);

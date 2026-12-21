@@ -131,14 +131,16 @@ async function pairingInfo() {
 const FIREWALL_RULE = 'RoomDeck app';
 function runNetsh(args) {
   return new Promise((resolve) => {
-    execFile('netsh', args, { windowsHide: true }, (err) => resolve(!err));
+    execFile('netsh', args, { windowsHide: true }, (err, stdout) => resolve({ ok: !err, stdout: String(stdout || '') }));
   });
 }
 
-/** Windows only: does an inbound allow rule exist for this RoomDeck program? */
+/** Windows only: is there an inbound allow rule for THIS RoomDeck program file? */
 async function firewallStatus() {
   if (process.platform !== 'win32') return { supported: false, allowed: true };
-  const allowed = await runNetsh(['advfirewall', 'firewall', 'show', 'rule', `name=${FIREWALL_RULE}`]);
+  const exe = path.basename(process.execPath).toLowerCase();
+  const rule = await runNetsh(['advfirewall', 'firewall', 'show', 'rule', `name=${FIREWALL_RULE}`]);
+  const allowed = rule.ok && rule.stdout.toLowerCase().includes(exe);
   return { supported: true, allowed };
 }
 
