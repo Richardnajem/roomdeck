@@ -776,6 +776,8 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
 .app-open { flex: 1; min-width: 0; text-align: left; }
 .app-open strong { display: block; font-size: 12.5px; color: #dedee3; }
 .app-open small { display: block; font-size: 10px; color: #7f7f8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wake-mac-row { margin-top: 8px; }
+.wake-mac-row .text-input { text-transform: uppercase; }
 .widget-order-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #121216; }
 .widget-order-row .inline-toggle { flex: 1; min-width: 0; }
 .order-btns { display: inline-flex; gap: 5px; flex: none; }

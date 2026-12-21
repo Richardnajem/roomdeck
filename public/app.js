@@ -95,6 +95,10 @@ function bridgePlugin() {
   return NATIVE_APP && window.Capacitor?.Plugins?.BridgeDiscovery ? window.Capacitor.Plugins.BridgeDiscovery : null;
 }
 
+function wakePlugin() {
+  return NATIVE_APP && window.Capacitor?.Plugins?.WakeOnLan ? window.Capacitor.Plugins.WakeOnLan : null;
+}
+
 async function probeBridge(base, timeoutMs = 5000, attempts = 2) {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     const ctrl = new AbortController();
@@ -280,7 +284,10 @@ function setNotice(id, html, isError = false) {
 
 const SETTINGS_BTN = '<button class="notice-btn" type="button" data-action="open-sheet" data-sheet="settings">Open Settings</button>';
 
+let connStatus = 'connecting';
+
 function setConn(status) {
+  connStatus = status;
   const pill = $('connBtn');
   const label = $('connLabel');
   if (!pill || !label) return;
@@ -732,6 +739,35 @@ async function submitBridge(event) {
   }
 }
 
+async function wakePc() {
+  const mac = state.config?.devices?.pc?.mac || '';
+  if (!mac) {
+    openSheet('pc-power');
+    toast('Add the PC MAC address to use Wake PC.', true);
+    return;
+  }
+  const plugin = wakePlugin();
+  try {
+    if (plugin) {
+      const result = await plugin.wake({ mac });
+      if (!result?.sent) throw new Error('The phone could not send the wake signal. Check that Wi-Fi is on.');
+      haptic(8);
+      toast('Wake signal sent from the phone. The PC needs 10–30 seconds to start.');
+      startOfflineSearch();
+      return;
+    }
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      await sendAction('pc.wake');
+      haptic(8);
+      toast('Wake signal sent. The PC needs 10–30 seconds to start.');
+      return;
+    }
+    toast('To wake the PC while it is asleep, use the RoomDeck app on the phone. This browser cannot send the wake signal.', true);
+  } catch (e) {
+    toast(e?.message || 'Could not send the wake signal.', true);
+  }
+}
+
 function startOfflineSearch() {
   if (!NATIVE_APP || offlineSearchTimer) return;
   offlineSearchTimer = setInterval(async () => {
@@ -997,9 +1033,21 @@ function openSheet(name, options = {}) {
       <button class="btn wide" type="button" data-action="pc-windows"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Show open windows</button>
       <div id="windowList" class="window-list"></div>
       <p class="sheet-note">Tap a window to bring it to the front. The PC helper must be ready.</p>`;
-  } else if (name === 'pc-power') {
+  } else   if (name === 'pc-power') {
     heading = 'PC power';
+    const wakeMac = state.config?.devices?.pc?.mac || '';
+    const wakeReady = NATIVE_APP ? Boolean(wakePlugin()) : false;
     html = `
+      <div class="section-label">Wake the PC (Wake-on-LAN)</div>
+      <button class="btn primary wide" type="button" data-action="pc-wake"><svg class="icon tiny-icon"><use href="#i-power"/></svg>Wake PC</button>
+      <div class="field-row wake-mac-row">
+        <input id="pcWakeMac" class="text-input" placeholder="PC MAC · AA:BB:CC:DD:EE:FF" autocapitalize="characters" autocomplete="off" spellcheck="false" value="${esc(wakeMac)}">
+        <button class="btn" type="button" data-action="pc-wake-mac">Save MAC</button>
+      </div>
+      <p class="sheet-note">${wakeReady
+        ? 'The phone sends the wake signal on Wi-Fi. Use a wired Ethernet cable on the PC for best results. Turn on Wake-on-LAN in Windows and in the PC BIOS/UEFI.'
+        : 'The wake signal must come from the RoomDeck app on your phone. In this browser it only works while the PC answers.'}</p>
+      <div class="section-label">Power actions</div>
       <p class="sheet-note">These actions run on the PC. Lock, Sleep, Monitor off and Cancel need no confirmation. Restart and Shut down ask first and give you 6 seconds to cancel.</p>
       <div class="key-grid two">
         <button class="key-btn" type="button" data-action="pc-power" data-power="lock">Lock PC</button>
@@ -1333,8 +1381,10 @@ function settingsTemplate() {
       <div class="status-line"><span>Remote Mouse app</span><span id="setRemoteMouse">—</span></div>
       <div class="form-grid">
         <div class="field full"><label for="setPcName">PC name on Tab 1</label><input id="setPcName" class="input" maxlength="80" value="${esc(c.devices.pc.name)}"></div>
+        <div class="field full"><label for="setPcMac">PC MAC address for Wake-on-LAN</label><input id="setPcMac" class="input" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters" autocomplete="off" spellcheck="false" value="${esc(c.devices.pc.mac || '')}"><span class="hint">On the PC, open Command Prompt and run <strong>ipconfig /all</strong>. Copy the "Physical Address" of your Ethernet adapter (or Wi-Fi adapter).</span></div>
       </div>
       <p class="card-sub">Tab 1 uses the built-in Windows helper for mouse, keyboard, media, apps and power. If Remote Mouse is running, RoomDeck only detects it and shows its status.</p>
+      <p class="card-sub">Wake-on-LAN lets the phone wake the PC when it is asleep. Turn it on in Windows (Device Manager → your network adapter → Power Management → Allow this device to wake the computer) and in the PC BIOS/UEFI.</p>
     </div>
 
     <div class="setting-card">
@@ -1522,7 +1572,7 @@ function readSettingsForm() {
   return {
     tv: { host: val('setTvHost'), protocol: val('setTvProtocol'), port: val('setTvPort') === '' ? '' : Number(val('setTvPort')), mac: val('setTvMac') },
     onkyo: { host: val('setOnkyoHost'), port: Number(val('setOnkyoPort') || 0), volumeMax: Number(val('setOnkyoVolMax')), volumeLimit: Number(val('setOnkyoVolLimit') || 100) },
-    pc: { name: val('setPcName') },
+    pc: { name: val('setPcName'), mac: val('setPcMac') },
     autoFind: checked('chkAutoFind'),
     ui: {
       design: val('setDesign') || 'classic',
@@ -1667,15 +1717,26 @@ function render() {
   // PC
   const pcTitle = c.devices.pc.name || 'Windows PC';
   if ($('pcTitle')) $('pcTitle').textContent = pcTitle;
-  if (pc.ready) setChip('pcChip', 'online', 'Ready');
+  if (connStatus !== 'online') setChip('pcChip', 'offline', 'Offline');
+  else if (pc.ready) setChip('pcChip', 'online', 'Ready');
   else if (pc.available === false) setChip('pcChip', 'offline', 'Unavailable');
   else if (pc.lastError) setChip('pcChip', 'offline', 'Helper error');
   else setChip('pcChip', pc.lastError === null ? 'pending' : 'offline', 'Starting…');
-  if ($('pcMeta')) $('pcMeta').textContent = pc.ready ? `Built-in helper ready${pc.host ? ` · ${pc.host}` : ''}` : (pc.lastError || 'Starting PC helper…');
+  if ($('pcMeta')) $('pcMeta').textContent = connStatus !== 'online'
+    ? 'Waiting for the PC. You can still wake it if it is asleep.'
+    : (pc.ready ? `Built-in helper ready${pc.host ? ` · ${pc.host}` : ''}` : (pc.lastError || 'Starting PC helper…'));
   const rm = $('pcRemoteMouse');
   if (rm) {
     rm.classList.toggle('hidden', !pc.remoteMouse?.running);
     if (pc.remoteMouse?.running) rm.textContent = `Remote Mouse ${pc.remoteMouse.version || ''} detected`;
+  }
+  if (connStatus !== 'online' || !pc.ready) {
+    const macSet = Boolean(c.devices?.pc?.mac);
+    const wakeBtn = `<button class="notice-btn" type="button" data-action="pc-wake">${macSet ? 'Wake PC' : 'Set up Wake PC'}</button>`;
+    const reason = connStatus !== 'online' ? 'PC is asleep or not reachable.' : 'PC helper is not running.';
+    setNotice('pcNotice', `${reason} ${wakeBtn} ${SETTINGS_BTN}`);
+  } else {
+    setNotice('pcNotice', '');
   }
   renderPadState();
 
@@ -2553,6 +2614,18 @@ async function handleActionClick(target) {
     case 'onkyo-reconnect':
       sendAction('onkyo.reconnect').then(() => toast('Reconnecting to the receiver…')).catch(() => {});
       break;
+    case 'pc-wake': await wakePc(); break;
+    case 'pc-wake-mac': {
+      const mac = $('pcWakeMac')?.value.trim() || '';
+      if (!mac) { toast('Type the PC MAC address first.', true); break; }
+      try {
+        await sendAction('config.save', { patch: { pc: { mac } } });
+        toast('PC MAC address saved.');
+        haptic(7);
+        openSheet('pc-power');
+      } catch (e) { toast(e?.message || 'Could not save the MAC address.', true); }
+      break;
+    }
     case 'open-url': await openUrlFromSheet(); break;
     case 'pc-windows': await loadWindows(); break;
     case 'pc-window':

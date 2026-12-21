@@ -1,9 +1,9 @@
 import { EventEmitter } from 'node:events';
 import {
-  applyConfigPatch, backupToPatch, cleanRoutines, publicConfig, saveConfig, readVersion
+  applyConfigPatch, backupToPatch, cleanMac, cleanRoutines, publicConfig, saveConfig, readVersion
 } from './config.js';
 import { OnkyoClient, INPUTS, ZONE2_INPUTS, LISTENING_MODES } from './onkyo.js';
-import { SamsungController, TV_KEYS, TIZEN_APPS } from './samsung.js';
+import { SamsungController, TV_KEYS, TIZEN_APPS, sendWakeOnLan } from './samsung.js';
 import { PC_LAUNCHERS, PcController } from './pc.js';
 import { TokenStore } from './store.js';
 import { discoverDevices } from './discovery.js';
@@ -421,6 +421,13 @@ export class RoomDeck extends EventEmitter {
       case 'pc.power':
         await require(this.pc, 'power').power(p.power);
         return {};
+
+      case 'pc.wake': {
+        const mac = cleanMac(this.cfg.devices?.pc?.mac || '');
+        if (!mac) throw new Error('Add the PC MAC address in Settings first.');
+        await sendWakeOnLan(mac);
+        return { sent: true };
+      }
 
       /* ---------------- Samsung TV ---------------- */
 
