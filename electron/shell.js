@@ -122,10 +122,29 @@ function renderInfo(info) {
   setImage('qrApk', info.qrApk);
 }
 
+async function refreshFirewall() {
+  const status = document.getElementById('firewallStatus');
+  const btn = document.getElementById('fixFirewall');
+  if (!status || !window.roomdeckInfo?.firewall) return;
+  try {
+    const fw = await window.roomdeckInfo.firewall();
+    if (fw?.supported === false) {
+      status.textContent = 'not needed on this system';
+      btn?.classList.add('hidden');
+      return;
+    }
+    status.textContent = fw?.allowed ? 'Allowed through the firewall.' : 'Not allowed yet: Windows Firewall may block the phone.';
+    btn?.classList.toggle('hidden', Boolean(fw?.allowed));
+  } catch {
+    status.textContent = 'Could not read firewall status.';
+  }
+}
+
 async function refreshInfo() {
   if (!window.roomdeckInfo) { setStatus('Phone setup is only available in the desktop app.', true); return; }
   try {
     renderInfo(await window.roomdeckInfo.get());
+    await refreshFirewall();
   } catch (err) {
     setStatus(err?.message || 'Could not read the bridge details.', true);
   }
@@ -163,6 +182,17 @@ document.getElementById('copyConnect').addEventListener('click', () => {
 });
 document.getElementById('copyApk').addEventListener('click', () => {
   if (lastInfo) copyText(lastInfo.apkUrl || '', 'APK link');
+});
+document.getElementById('fixFirewall')?.addEventListener('click', async () => {
+  if (!window.roomdeckInfo?.fixFirewall) return;
+  setStatus('Approve the Windows administrator prompt to allow RoomDeck…');
+  try {
+    const fw = await window.roomdeckInfo.fixFirewall();
+    await refreshFirewall();
+    setStatus(fw?.allowed ? 'Firewall rule added. Try the phone again.' : 'Firewall rule was not added. Approve the Windows prompt, or add it by hand.', !fw?.allowed);
+  } catch (err) {
+    setStatus(err?.message || 'Could not change the firewall.', true);
+  }
 });
 document.getElementById('newCode').addEventListener('click', async () => {
   if (!window.roomdeckInfo) return;

@@ -110,12 +110,8 @@ function serveStatic(req, res, pathname) {
 }
 
 function firstLanIp() {
-  for (const entries of Object.values(os.networkInterfaces())) {
-    for (const entry of entries || []) {
-      if (entry.family === 'IPv4' && !entry.internal) return entry.address;
-    }
-  }
-  return '127.0.0.1';
+  // Use the ranked Wi-Fi/Ethernet LAN address, not the first adapter (Tailscale, VMware, link-local).
+  return localAddresses().find((ip) => ip !== '127.0.0.1') || '127.0.0.1';
 }
 
 function setupPage({ httpsPort, httpPort, appUrl, fingerprint }) {

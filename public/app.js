@@ -92,10 +92,15 @@ function bridgePlugin() {
 }
 
 async function probeBridge(base) {
-  try {
-    const res = await fetch(`${base}/api/session`, { cache: 'no-store' });
-    return res.status === 200 || res.status === 401;
-  } catch { return false; }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(`${base}/api/session`, { cache: 'no-store', signal: ctrl.signal });
+      if (res.status === 200 || res.status === 401) return true;
+    } catch { /* try once more */ } finally { clearTimeout(timer); }
+  }
+  return false;
 }
 
 /** Ask the APK's native helper to find the PC bridge on the local network. */
@@ -480,7 +485,7 @@ async function scanQrConnect() {
     clearToken();
   }
   if (!(await probeBridge(bridgeBase))) {
-    showError('Found the link, but the PC does not answer. Check the PC is on and on the same Wi-Fi.');
+    showError(`The PC at ${bridgeBase} does not answer. Check that the RoomDeck desktop app is open, the phone is on the same Wi-Fi, and Windows Firewall allows RoomDeck (Phone setup → Allow phone through firewall).`);
     return;
   }
   if (parsed.code) {
@@ -495,6 +500,59 @@ async function scanQrConnect() {
   $('bridgeScreen')?.classList.add('hidden');
   if (token) { showApp(); connectWS(); }
   else showPair('Scan the connect QR again, or type the pairing code from the PC Phone setup panel.');
+}
+
+function versionParts(value) {
+  return String(value || '').replace(/^v/i, '').split(/[^0-9]+/).filter(Boolean).map(Number);
+}
+function versionIsNewer(latest, current) {
+  const a = versionParts(latest);
+  const b = versionParts(current);
+  for (let i = 0; i < Math.max(a.length, b.length, 3); i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return false;
+}
+
+async function updateAndroidApp() {
+  const plugin = window.Capacitor?.Plugins?.AppUpdate || null;
+  const onBridge = !$('bridgeScreen')?.classList.contains('hidden');
+  const btn = onBridge ? $('bridgeUpdate') : $('pairUpdate');
+  const err = onBridge ? $('bridgeError') : $('pairError');
+  const showError = (msg) => { if (err) { err.textContent = msg; err.classList.remove('hidden'); } };
+  const label = (text) => { if (btn) btn.textContent = text; };
+  if (!plugin) { showError('Updating needs the latest RoomDeck APK.'); return; }
+  if (btn) btn.disabled = true;
+  try {
+    label('Checking for update…');
+    const info = await plugin.info();
+    const current = String(info?.versionName || '0.0.0');
+    let release;
+    try {
+      release = await plugin.latest();
+    } catch (e) {
+      throw new Error(e?.message || 'Could not check GitHub for updates. Check the phone internet connection.');
+    }
+    const latest = String(release?.tag || '').replace(/^v/i, '');
+    const apkUrl = String(release?.apkUrl || '');
+    if (!latest || !/^https:\/\//.test(apkUrl)) throw new Error('No RoomDeck APK found in the latest release.');
+    if (!versionIsNewer(latest, current)) {
+      if (err) err.classList.add('hidden');
+      toast(`RoomDeck ${current} is the latest version.`);
+      return;
+    }
+    label(`Downloading ${latest}…`);
+    await plugin.install({ url: apkUrl });
+    if (err) err.classList.add('hidden');
+    label('Finish installing…');
+    toast('Android installer opened. Tap Install.');
+  } catch (e) {
+    showError(e?.message || 'Update failed. Try again.');
+  } finally {
+    if (btn && btn.textContent !== 'Finish installing…') btn.textContent = 'Update app';
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function searchBridgeAgain() {
@@ -2130,6 +2188,12 @@ async function boot() {
     $('pairQr')?.classList.remove('hidden');
     $('bridgeQr')?.addEventListener('click', () => { scanQrConnect(); });
     $('pairQr')?.addEventListener('click', () => { scanQrConnect(); });
+  }
+  if (window.Capacitor?.Plugins?.AppUpdate) {
+    $('bridgeUpdate')?.classList.remove('hidden');
+    $('pairUpdate')?.classList.remove('hidden');
+    $('bridgeUpdate')?.addEventListener('click', () => { updateAndroidApp(); });
+    $('pairUpdate')?.addEventListener('click', () => { updateAndroidApp(); });
   }
   const wakeReconnect = () => {
     if (!DESKTOP_APP && !token) return;

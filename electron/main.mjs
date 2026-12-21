@@ -2,6 +2,8 @@
 import { app, BrowserWindow, dialog, shell, session, ipcMain } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 
@@ -126,8 +128,47 @@ async function pairingInfo() {
   };
 }
 
+const FIREWALL_RULE = 'RoomDeck app';
+function runNetsh(args) {
+  return new Promise((resolve) => {
+    execFile('netsh', args, { windowsHide: true }, (err) => resolve(!err));
+  });
+}
+
+/** Windows only: does an inbound allow rule exist for this RoomDeck program? */
+async function firewallStatus() {
+  if (process.platform !== 'win32') return { supported: false, allowed: true };
+  const allowed = await runNetsh(['advfirewall', 'firewall', 'show', 'rule', `name=${FIREWALL_RULE}`]);
+  return { supported: true, allowed };
+}
+
+/** Ask Windows (UAC prompt) to allow the phone to reach this program and LAN discovery. */
+async function fixFirewall() {
+  if (process.platform !== 'win32') return { supported: false, allowed: true };
+  const scriptPath = path.join(os.tmpdir(), 'roomdeck-firewall.ps1');
+  const exe = process.execPath.replace(/'/g, "''");
+  fs.writeFileSync(scriptPath, [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `netsh advfirewall firewall delete rule name="${FIREWALL_RULE}" | Out-Null`,
+    `netsh advfirewall firewall delete rule name="RoomDeck discovery UDP" | Out-Null`,
+    `netsh advfirewall firewall add rule name="${FIREWALL_RULE}" dir=in action=allow program='${exe}' enable=yes profile=any | Out-Null`,
+    'netsh advfirewall firewall add rule name="RoomDeck discovery UDP" dir=in action=allow protocol=UDP localport=45678 enable=yes profile=any | Out-Null',
+    ''
+  ].join('\r\n'), 'utf8');
+  await new Promise((resolve) => {
+    const psScript = `Start-Process powershell.exe -Verb RunAs -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${scriptPath.replace(/'/g, "''")}')`;
+    const child = spawn('powershell.exe', ['-NoProfile', '-Command', psScript], { windowsHide: true });
+    child.on('exit', () => resolve());
+    child.on('error', () => resolve());
+  });
+  try { fs.unlinkSync(scriptPath); } catch { /* ignore */ }
+  return firewallStatus();
+}
+
 function registerShellIpc() {
   ipcMain.handle('bridge:info', () => pairingInfo());
+  ipcMain.handle('bridge:firewall', () => firewallStatus());
+  ipcMain.handle('bridge:fix-firewall', () => fixFirewall());
   ipcMain.handle('bridge:new-code', async () => {
     const { newPairCode, saveConfig } = await import('../src/config.js');
     if (!bridgeCfg) throw new Error('The bridge is not running.');
