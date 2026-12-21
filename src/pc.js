@@ -26,8 +26,26 @@ export const PC_LAUNCHERS = {
   terminal: { label: 'Terminal', kind: 'terminal' },
   calculator: { label: 'Calculator', kind: 'exe', target: 'calc.exe' },
   taskmgr: { label: 'Task Manager', kind: 'exe', target: 'taskmgr.exe' },
-  settings: { label: 'Windows Settings', kind: 'exe', target: 'explorer.exe', args: ['ms-settings:'] }
+  settings: { label: 'Windows Settings', kind: 'exe', target: 'explorer.exe', args: ['ms-settings:'] },
+  stremio: {
+    label: 'Stremio', kind: 'exe', target: 'stremio.exe',
+    candidates: ['%LOCALAPPDATA%\\Programs\\Stremio\\stremio-shell-ng.exe', '%LOCALAPPDATA%\\Programs\\Stremio\\stremio.exe']
+  },
+  arbbot: {
+    label: 'ArbBot', kind: 'exe', target: 'ArbBot.exe',
+    candidates: ['%USERPROFILE%\\OneDrive\\Desktop\\AI\\ArbBot\\dist\\ArbBot.exe', '%USERPROFILE%\\Desktop\\ArbBot.exe']
+  }
 };
+
+/** Expand %VAR% and use the first existing candidate file, else the plain command name. */
+export function resolveAppTarget(target, candidates = []) {
+  const expand = (value) => String(value || '').replace(/%([A-Za-z0-9_]+)%/g, (m, name) => process.env[name] || m);
+  for (const candidate of candidates) {
+    const full = expand(candidate);
+    try { if (fs.existsSync(full)) return full; } catch { /* try the next one */ }
+  }
+  return expand(target);
+}
 
 function clampInt(value, min, max, label) {
   const n = Math.round(Number(value));
@@ -95,6 +113,9 @@ export class PcController extends EventEmitter {
     this.restartTimer = null;
     this.probeTimer = null;
     this.stderr = '';
+    this.moveAcc = { x: 0, y: 0 };
+    this.scrollAcc = { x: 0, y: 0 };
+    this.flushTimer = null;
   }
 
   snapshot() {
@@ -126,8 +147,12 @@ export class PcController extends EventEmitter {
     this.stopped = true;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     if (this.probeTimer) clearInterval(this.probeTimer);
+    if (this.flushTimer) clearTimeout(this.flushTimer);
     this.restartTimer = null;
     this.probeTimer = null;
+    this.flushTimer = null;
+    this.moveAcc = { x: 0, y: 0 };
+    this.scrollAcc = { x: 0, y: 0 };
     this._rejectPending('PC helper stopped.');
     if (this.rl) this.rl.close();
     this.rl = null;
@@ -265,12 +290,33 @@ export class PcController extends EventEmitter {
     if (!this.state.ready) throw new Error(this.state.lastError || 'PC helper is not ready yet.');
   }
 
+  /** Queue mouse movement and send it as one line every 12 ms, so fast swipes do not lag. */
+  _queueFlush() {
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      const mx = Math.max(-800, Math.min(800, Math.round(this.moveAcc.x)));
+      const my = Math.max(-800, Math.min(800, Math.round(this.moveAcc.y)));
+      const sx = Math.max(-2400, Math.min(2400, Math.round(this.scrollAcc.x)));
+      const sy = Math.max(-2400, Math.min(2400, Math.round(this.scrollAcc.y)));
+      this.moveAcc.x -= mx;
+      this.moveAcc.y -= my;
+      this.scrollAcc.x -= sx;
+      this.scrollAcc.y -= sy;
+      if ((mx || my) && this.child && this.state.ready) this._fire(`move ${mx} ${my}`);
+      if ((sx || sy) && this.child && this.state.ready) this._fire(`scroll ${sx} ${sy}`);
+    }, 12);
+    this.flushTimer.unref?.();
+  }
+
   move(dx, dy) {
     this._requireReady();
     const x = clampInt(dx, -400, 400, 'dx');
     const y = clampInt(dy, -400, 400, 'dy');
     if (x === 0 && y === 0) return;
-    this._fire(`move ${x} ${y}`);
+    this.moveAcc.x += x;
+    this.moveAcc.y += y;
+    this._queueFlush();
   }
 
   scroll(dy, dx = 0) {
@@ -278,7 +324,9 @@ export class PcController extends EventEmitter {
     const x = clampInt(dx, -1200, 1200, 'dx');
     const y = clampInt(dy, -1200, 1200, 'dy');
     if (x === 0 && y === 0) return;
-    this._fire(`scroll ${x} ${y}`);
+    this.scrollAcc.x += x;
+    this.scrollAcc.y += y;
+    this._queueFlush();
   }
 
   click(button = 'left', action = 'click') {
@@ -331,13 +379,28 @@ export class PcController extends EventEmitter {
     const app = PC_LAUNCHERS[name];
     if (!app) throw new Error('Unknown app preset.');
     if (app.kind === 'url') return this.openUrl(app.target);
-    let exe = app.target;
+    let exe = resolveAppTarget(app.target, app.candidates || []);
     let args = app.args || [];
     if (app.kind === 'terminal') {
       exe = 'powershell.exe';
     }
     const child = this.spawnFn(exe, args, { detached: true, stdio: 'ignore', windowsHide: false });
     child.on?.('error', (err) => this._log('error', `Could not open ${app.label}: ${err.message}`));
+    child.unref?.();
+    return Promise.resolve();
+  }
+
+  /** Open a user-added app: a web link or a program path with optional arguments. */
+  launchCustom(app) {
+    this._requireReady();
+    const label = String(app?.name || 'app').slice(0, 40);
+    const target = String(app?.target || '').trim();
+    if (!target) throw new Error('The app has no program or link.');
+    if (/^https?:\/\/[^\s<>"']{3,500}$/i.test(target)) return this.openUrl(target);
+    const exe = resolveAppTarget(target);
+    const args = String(app?.args || '').trim().split(/\s+/).filter(Boolean);
+    const child = this.spawnFn(exe, args, { detached: true, stdio: 'ignore', windowsHide: false });
+    child.on?.('error', (err) => this._log('error', `Could not open ${label}: ${err.message}`));
     child.unref?.();
     return Promise.resolve();
   }

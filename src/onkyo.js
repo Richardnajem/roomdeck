@@ -195,6 +195,15 @@ export class OnkyoClient extends EventEmitter {
     this._teardown();
   }
 
+  /** Drop the current socket and connect again at once (manual Reconnect button). */
+  reconnect() {
+    if (!this.host) return;
+    this.stopped = false;
+    this.generation += 1;
+    this._teardown();
+    this.start();
+  }
+
   _teardown() {
     if (this.timer) {
       clearTimeout(this.timer);

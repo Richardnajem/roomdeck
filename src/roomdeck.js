@@ -397,9 +397,15 @@ export class RoomDeck extends EventEmitter {
         await require(this.pc, 'volume').volume(p.direction);
         return {};
 
-      case 'pc.launch':
+      case 'pc.launch': {
+        const custom = (this.cfg.devices.pc.apps || []).find((a) => a.id === String(p.preset || ''));
+        if (custom) {
+          await require(this.pc, 'launchCustom').launchCustom(custom);
+          return {};
+        }
         await require(this.pc, 'launch').launch(p.preset);
         return {};
+      }
 
       case 'pc.openUrl':
         await require(this.pc, 'openUrl').openUrl(p.url);
@@ -512,6 +518,11 @@ export class RoomDeck extends EventEmitter {
 
       case 'onkyo.refresh':
         this.onkyo.refresh();
+        return {};
+
+      case 'onkyo.reconnect':
+        if (typeof this.onkyo.reconnect === 'function') this.onkyo.reconnect();
+        else this.onkyo.refresh?.();
         return {};
 
       /* ---------------- Settings, discovery, logs, updates ---------------- */

@@ -18,6 +18,36 @@ export function readVersion() {
   }
 }
 
+export const DESIGNS = ['classic', 'art', 'neon', 'big', 'glass', 'ember', 'ocean', 'mono'];
+export const WIDGET_IDS = ['status', 'routines', 'media', 'onkyo'];
+
+export function cleanWidgetOrder(value) {
+  const list = Array.isArray(value) ? value.map(String) : [];
+  const out = [];
+  for (const id of list) if (WIDGET_IDS.includes(id) && !out.includes(id)) out.push(id);
+  for (const id of WIDGET_IDS) if (!out.includes(id)) out.push(id);
+  return out;
+}
+
+function cleanApps(value) {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw new Error('Apps must be a list.');
+  if (value.length > 20) throw new Error('Keep up to 20 custom apps.');
+  const seen = new Set();
+  return value.map((raw, i) => {
+    if (!raw || typeof raw !== 'object') throw new Error('App entry is not valid.');
+    const name = String(raw.name || '').trim().slice(0, 40);
+    const target = String(raw.target || '').trim().slice(0, 500);
+    const args = String(raw.args || '').trim().slice(0, 300);
+    if (!name) throw new Error('Give the app a name.');
+    if (!target || /[\r\n]/.test(target)) throw new Error('Enter a program path or a web link for the app.');
+    let id = String(raw.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || `app${Date.now().toString(36)}${i}`;
+    while (seen.has(id)) id = `${id}x`;
+    seen.add(id);
+    return { id, name, target, args };
+  });
+}
+
 export function newPairCode() {
   return String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
 }
@@ -47,7 +77,8 @@ export function defaultConfig() {
       },
       pc: {
         name: 'Acer Predator Helios Neo 16S AI',
-        mac: ''
+        mac: '',
+        apps: []
       }
     },
     ui: {
@@ -59,7 +90,9 @@ export function defaultConfig() {
       autoUpdate: true,
       autoReconnect: true,
       design: 'classic',
-      widgets: { status: true, routines: true, media: true },
+      widgets: { status: true, routines: true, media: true, onkyo: true },
+      widgetOrder: ['status', 'routines', 'media', 'onkyo'],
+      longPress: 'drag',
       checklistDone: false
     },
     update: {
@@ -80,7 +113,9 @@ function mergeConfig(raw) {
   const update = input.update && typeof input.update === 'object' ? input.update : {};
   const uiMerged = { ...base.ui, ...ui };
   uiMerged.widgets = { ...base.ui.widgets, ...(ui.widgets && typeof ui.widgets === 'object' ? ui.widgets : {}) };
-  if (!['classic', 'art', 'neon', 'big'].includes(uiMerged.design)) uiMerged.design = 'classic';
+  if (!DESIGNS.includes(uiMerged.design)) uiMerged.design = 'classic';
+  if (!['drag', 'right'].includes(uiMerged.longPress)) uiMerged.longPress = 'drag';
+  uiMerged.widgetOrder = cleanWidgetOrder(uiMerged.widgetOrder);
   let routines = [];
   try { routines = cleanRoutines(Array.isArray(input.routines) ? input.routines : []); } catch { routines = []; }
   return {
@@ -281,6 +316,7 @@ export function applyConfigPatch(cfg, patch) {
   if (patch.pc && typeof patch.pc === 'object') {
     if ('name' in patch.pc) next.devices.pc.name = String(patch.pc.name).trim().slice(0, 80) || 'Windows PC';
     if ('mac' in patch.pc) next.devices.pc.mac = cleanMac(patch.pc.mac);
+    if ('apps' in patch.pc) next.devices.pc.apps = cleanApps(patch.pc.apps);
   }
 
   if (patch.ui && typeof patch.ui === 'object') {
@@ -298,9 +334,11 @@ export function applyConfigPatch(cfg, patch) {
     for (const key of ['keepAwake', 'haptics', 'autoUpdate', 'autoReconnect', 'checklistDone']) {
       if (key in ui) next.ui[key] = Boolean(ui[key]);
     }
-    if ('design' in ui) next.ui.design = pickEnum(ui.design, ['classic', 'art', 'neon', 'big'], 'Design');
+    if ('design' in ui) next.ui.design = pickEnum(ui.design, DESIGNS, 'Design');
+    if ('longPress' in ui) next.ui.longPress = pickEnum(ui.longPress, ['drag', 'right'], 'Long press action');
+    if ('widgetOrder' in ui) next.ui.widgetOrder = cleanWidgetOrder(ui.widgetOrder);
     if (ui.widgets && typeof ui.widgets === 'object') {
-      for (const key of ['status', 'routines', 'media']) {
+      for (const key of WIDGET_IDS) {
         if (key in ui.widgets) next.ui.widgets[key] = Boolean(ui.widgets[key]);
       }
     }

@@ -746,7 +746,11 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
 .widget-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .widget-title { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; color: #85808f; }
 .widget-link { font-size: 11.5px; font-weight: 600; color: #b9a77c; padding: 4px 2px; }
-.status-widget { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 6px; }
+.status-widget { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
+.status-widget .status-item { flex: 1; min-width: 0; }
+.widget-grip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 30px; border-radius: 8px; color: #6d6d78; font-size: 14px; letter-spacing: -2px; touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; }
+.widget-grip:active { color: #d6ba82; }
+.widget.dragging { border-color: rgba(var(--pc-rgb), .7); box-shadow: 0 10px 30px rgba(0,0,0,.55), 0 0 0 1px rgba(var(--pc-rgb), .25); opacity: .92; z-index: 5; position: relative; }
 .status-item { height: 38px; border-radius: 12px; background: #0a0a0c; border: 1px solid #1b1b21; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: #bcbcc6; }
 .status-item .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(106,163,111,.55); }
 .status-item .dot.wait { background: var(--warn); }
@@ -758,13 +762,23 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
 .routine-chip.ghost { border-style: dashed; color: #8f8f9a; }
 .routine-chip:active { background: #14141a; }
 .media-remote { background: radial-gradient(120% 130% at 0% 0%, rgba(var(--pc-rgb), .10), #070709 62%); border-color: #221f18; }
-.media-main { display: grid; grid-template-columns: 1fr 1.5fr 1fr 1fr; gap: 8px; }
-.media-btn { height: 52px; border-radius: 15px; background: #0b0b0e; border: 1px solid #23232a; color: #d2d2da; font-size: 19px; display: inline-flex; align-items: center; justify-content: center; }
-.media-btn.play { background: rgba(var(--pc-rgb), .16); border-color: rgba(var(--pc-rgb), .6); color: #f1d9ab; }
-.media-btn:active { background: rgba(var(--pc-rgb), .24); }
-.media-vol { display: grid; grid-template-columns: 1fr 1.6fr 1fr; gap: 8px; margin-top: 8px; }
-.media-vol-btn { height: 42px; border-radius: 13px; background: #0a0a0c; border: 1px solid #1d1d23; color: #c8c8d0; font-size: 17px; font-weight: 600; }
-.media-vol-btn.accent { border-color: rgba(var(--pc-rgb), .4); color: #e3c48e; }
+.media-main { display: grid; grid-template-columns: 1fr 1.7fr 1fr; gap: 9px; }
+.media-btn { height: 66px; border-radius: 19px; background: #0b0b0e; border: 1px solid #23232a; color: #d2d2da; font-size: 25px; display: inline-flex; align-items: center; justify-content: center; }
+.media-btn.play { height: 78px; font-size: 34px; background: rgba(var(--pc-rgb), .18); border-color: rgba(var(--pc-rgb), .66); color: #f6e0b4; box-shadow: 0 0 22px rgba(var(--pc-rgb), .12); }
+.media-btn:active { background: rgba(var(--pc-rgb), .28); }
+.media-vol { display: grid; grid-template-columns: 1fr 1.6fr 1fr; gap: 9px; margin-top: 9px; }
+.media-vol-btn { height: 54px; border-radius: 16px; background: #0a0a0c; border: 1px solid #1d1d23; color: #c8c8d0; font-size: 21px; font-weight: 600; }
+.media-vol-btn.accent { border-color: rgba(var(--pc-rgb), .4); color: #e3c48e; font-size: 15px; letter-spacing: .04em; }
+.media-foot { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 9px; }
+.media-mini { height: 40px; border-radius: 12px; background: #09090b; border: 1px solid #1b1b21; color: #a9a9b4; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.app-add { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
+.app-row { padding: 7px 9px; }
+.app-open { flex: 1; min-width: 0; text-align: left; }
+.app-open strong { display: block; font-size: 12.5px; color: #dedee3; }
+.app-open small { display: block; font-size: 10px; color: #7f7f8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.widget-order-row { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #121216; }
+.widget-order-row .inline-toggle { flex: 1; min-width: 0; }
+.order-btns { display: inline-flex; gap: 5px; flex: none; }
 .checklist-card { margin-top: 10px; padding: 12px; background: #07080a; border-color: #1b1c21; border-radius: 18px; }
 .checklist-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .checklist-head strong { font-size: 12.5px; color: #e2e2e7; }
@@ -815,3 +829,44 @@ body[data-design="big"] .chip-btn, body[data-design="big"] .soft-btn { min-heigh
 body[data-design="big"] .step-btn { width: 52px; height: 52px; }
 body[data-design="big"] .shortcut { padding: 13px 0 11px; font-size: 11px; }
 body[data-design="big"] .tab { height: 62px; font-size: 11px; }
+
+/* ------------------------------ onkyo remote widget ------------------------------ */
+.onkyo-widget { background: radial-gradient(120% 140% at 0% 0%, rgba(var(--onkyo-rgb), .12), #070709 66%); border-color: #211d2d; }
+.onkyo-remote-row { display: grid; grid-template-columns: 1.2fr 1fr 1.2fr 1fr 1.2fr; gap: 7px; align-items: center; }
+.onkyo-remote-row.small { grid-template-columns: repeat(4, 1fr); margin-top: 7px; }
+.onkyo-remote-btn { height: 48px; border-radius: 14px; background: #0b0a0f; border: 1px solid #23202d; color: #d6cdf0; font-size: 17px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; padding: 0 4px; white-space: nowrap; }
+.onkyo-remote-btn .icon { width: 20px; height: 20px; }
+.onkyo-remote-btn.is-active { background: rgba(var(--onkyo-rgb), .2); border-color: rgba(var(--onkyo-rgb), .7); color: #f0e9ff; }
+.onkyo-remote-row.small .onkyo-remote-btn { height: 40px; font-size: 11.5px; border-radius: 12px; }
+.onkyo-remote-read { text-align: center; line-height: 1.05; }
+.onkyo-remote-read strong { display: block; font-size: 24px; font-weight: 500; color: #eeeaff; font-variant-numeric: tabular-nums; }
+.onkyo-remote-read small { display: block; margin-top: 2px; font-size: 9px; letter-spacing: .06em; text-transform: uppercase; color: #8d86a0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ------------------------------ more designs (all tabs) ------------------------------ */
+.design-swatch.sw-glass { background: linear-gradient(135deg, rgba(255,255,255,.28), rgba(255,255,255,.05)); border-color: #34343e; }
+.design-swatch.sw-ember { background: radial-gradient(circle at 30% 40%, #ff9a4d, #a83d1f 55%, #1a0a05 90%); border-color: #3d2418; }
+.design-swatch.sw-ocean { background: linear-gradient(135deg, #1f7a8c, #123a56 60%, #071018); border-color: #1b3a44; }
+.design-swatch.sw-mono { background: repeating-linear-gradient(45deg, #d9d9de 0 6px, #2a2a2e 6px 12px); border-color: #4a4a52; }
+body[data-design="glass"] .widget, body[data-design="glass"] .tool, body[data-design="glass"] .card, body[data-design="glass"] .setting-card { background: linear-gradient(160deg, rgba(255,255,255,.07), rgba(255,255,255,.02)); border-color: #2c2c36; box-shadow: 0 8px 26px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.08); backdrop-filter: blur(10px); }
+body[data-design="glass"] .btn, body[data-design="glass"] .key-btn, body[data-design="glass"] .pad-btn, body[data-design="glass"] .media-btn, body[data-design="glass"] .media-vol-btn, body[data-design="glass"] .pill-btn, body[data-design="glass"] .chip-btn, body[data-design="glass"] .input-btn, body[data-design="glass"] .shortcut, body[data-design="glass"] .soft-btn { background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.14); border-radius: 18px; }
+body[data-design="glass"] .touchpad { background: radial-gradient(120% 120% at 50% 12%, rgba(255,255,255,.08) 0%, rgba(8,8,10,.9) 55%, #030303 100%); border-color: #2e2e38; }
+body[data-design="glass"] .media-btn.play { background: rgba(var(--pc-rgb), .22); }
+body[data-design="ember"] .widget, body[data-design="ember"] .tool, body[data-design="ember"] .card { background: radial-gradient(130% 120% at 0% 0%, rgba(255,140,70,.13), rgba(120,40,15,.05) 45%, #070605 80%); border-color: #32211a; }
+body[data-design="ember"] .media-btn.play, body[data-design="ember"] .dpad-ok, body[data-design="ember"] .round-power, body[data-design="ember"] .btn.primary { background: radial-gradient(circle at 35% 30%, #ffb072, #d0562c 70%); border-color: transparent; color: #1c0b04; box-shadow: 0 0 20px rgba(255,120,50,.28); }
+body[data-design="ember"] .media-btn, body[data-design="ember"] .media-vol-btn, body[data-design="ember"] .key-btn, body[data-design="ember"] .btn { border-color: #3a271d; }
+body[data-design="ember"] .touchpad { border-color: #3d2517; background: radial-gradient(120% 120% at 50% 10%, #1d100a 0%, #0b0604 55%, #030202 100%); }
+body[data-design="ocean"] .widget, body[data-design="ocean"] .tool, body[data-design="ocean"] .card { background: linear-gradient(170deg, rgba(31,122,140,.12), rgba(10,25,36,.5) 50%, #06090c 85%); border-color: #18343e; border-radius: 22px; }
+body[data-design="ocean"] .btn, body[data-design="ocean"] .key-btn, body[data-design="ocean"] .media-btn, body[data-design="ocean"] .media-vol-btn, body[data-design="ocean"] .pill-btn, body[data-design="ocean"] .chip-btn, body[data-design="ocean"] .input-btn, body[data-design="ocean"] .soft-btn, body[data-design="ocean"] .shortcut { border-color: #1c3d49; border-radius: 16px; }
+body[data-design="ocean"] .media-btn.play, body[data-design="ocean"] .dpad-ok { background: rgba(58,158,166,.22); border-color: rgba(58,158,166,.7); color: #c9f2f4; }
+body[data-design="ocean"] .touchpad { background: radial-gradient(120% 120% at 50% 12%, #0d1f26 0%, #071115 55%, #020506 100%); border-color: #1b3c46; }
+body[data-design="mono"] .widget, body[data-design="mono"] .tool, body[data-design="mono"] .card, body[data-design="mono"] .setting-card { background: #000; border-color: #3a3a40; border-radius: 10px; box-shadow: none; }
+body[data-design="mono"] .btn, body[data-design="mono"] .key-btn, body[data-design="mono"] .pad-btn, body[data-design="mono"] .media-btn, body[data-design="mono"] .media-vol-btn, body[data-design="mono"] .pill-btn, body[data-design="mono"] .chip-btn, body[data-design="mono"] .input-btn, body[data-design="mono"] .soft-btn, body[data-design="mono"] .shortcut, body[data-design="mono"] .onkyo-remote-btn { background: #000; border-color: #4a4a52; border-radius: 8px; color: #f0f0f2; box-shadow: none; }
+body[data-design="mono"] .media-btn.play, body[data-design="mono"] .btn.primary, body[data-design="mono"] .dpad-ok { background: #f0f0f2; border-color: #f0f0f2; color: #000; }
+body[data-design="mono"] .touchpad { background: #000; border-color: #4a4a52; border-radius: 10px; box-shadow: none; }
+body[data-design="mono"] .touchpad::before { opacity: .25; }
+body[data-design="mono"] .widget-title, body[data-design="mono"] .eyebrow, body[data-design="mono"] .section-label { color: #c9c9cf; }
+body[data-design="big"] .media-btn.side { height: 78px; }
+body[data-design="big"] .onkyo-remote-btn { height: 58px; font-size: 20px; }
+body[data-design="big"] .onkyo-remote-btn .icon { width: 24px; height: 24px; }
+body[data-design="big"] .onkyo-remote-row.small .onkyo-remote-btn { height: 48px; font-size: 13px; }
+body[data-design="big"] .media-vol-btn { height: 62px; }

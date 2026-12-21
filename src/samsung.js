@@ -46,6 +46,7 @@ export const TV_KEYS = {
   pip: { legacy: 'KEY_PIP', tizen: 'KEY_PIP' },
   subtitle: { legacy: 'KEY_SUBTITLE', tizen: 'KEY_SUBTITLE' },
   channel: { legacy: 'KEY_CHANNEL', tizen: 'KEY_CHANNEL' },
+  search: { legacy: 'KEY_SEARCH', tizen: 'KEY_SEARCH' },
   ...Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`digit${n}`, { legacy: `KEY_${n}`, tizen: `KEY_${n}` }]))
 };
 
