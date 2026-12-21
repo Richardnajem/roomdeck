@@ -94,10 +94,10 @@ function bridgePlugin() {
   return NATIVE_APP && window.Capacitor?.Plugins?.BridgeDiscovery ? window.Capacitor.Plugins.BridgeDiscovery : null;
 }
 
-async function probeBridge(base) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+async function probeBridge(base, timeoutMs = 5000, attempts = 2) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetch(`${base}/api/session`, { cache: 'no-store', signal: ctrl.signal });
       if (res.status === 200 || res.status === 401) return true;
@@ -112,11 +112,19 @@ async function discoverBridge() {
   if (!plugin) return '';
   try {
     const result = await plugin.discover();
-    const url = String(result?.url || '').trim();
-    if (!url) return '';
-    const base = normalizeBridgeUrl(url);
-    if (!(await probeBridge(base))) return '';
-    return base;
+    const raw = [];
+    if (Array.isArray(result?.urls)) for (const u of result.urls) raw.push(u);
+    if (result?.url) raw.push(result.url);
+    const tried = new Set();
+    for (const url of raw) {
+      const text = String(url || '').trim();
+      if (!text || tried.has(text)) continue;
+      tried.add(text);
+      let base;
+      try { base = normalizeBridgeUrl(text); } catch { continue; }
+      if (await probeBridge(base, 1800, 1)) return base;
+    }
+    return '';
   } catch { return ''; }
 }
 

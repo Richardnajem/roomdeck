@@ -370,10 +370,31 @@ export async function createRoomDeckServer({
         const https = httpsServer.address()?.port;
         const http = httpServer.address()?.port;
         if (!https) return;
+        const hosts = localAddresses().filter((ip) => !ip.startsWith('127.') && !ip.startsWith('169.254.'));
         const reply = Buffer.from(JSON.stringify({
-          type: 'roomdeck', httpsPort: https, httpPort: http, version: readVersion()
+          type: 'roomdeck',
+          httpsPort: https,
+          httpPort: http,
+          version: readVersion(),
+          urls: hosts.map((ip) => `https://${ip}:${https}`)
         }));
         socket.send(reply, rinfo.port, rinfo.address, () => {});
+        // Also answer from each LAN interface, so a VPN or virtual adapter on the PC
+        // cannot route the reply (and its source address) away from the Wi-Fi network.
+        for (const ip of hosts) {
+          let sender = null;
+          try {
+            sender = dgram.createSocket('udp4');
+            sender.bind({ address: ip, port: 0 }, () => {
+              sender.send(reply, rinfo.port, rinfo.address, () => {
+                try { sender.close(); } catch { /* ignore */ }
+              });
+            });
+            sender.on('error', () => { try { sender.close(); } catch { /* ignore */ } });
+          } catch {
+            try { sender?.close(); } catch { /* ignore */ }
+          }
+        }
       });
       socket.bind(udpPort, '0.0.0.0', () => {
         udpSocket = socket;
