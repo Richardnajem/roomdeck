@@ -73,6 +73,13 @@ test('config: defaults hide secrets and settings patches are validated', (t) => 
   assert.throws(() => applyConfigPatch(cfg, { ui: { autoDimSeconds: 15 } }), /Auto-dim/);
   assert.throws(() => applyConfigPatch(cfg, { update: { feedUrl: 'http://insecure.example/feed' } }), /https/);
   assert.throws(() => applyConfigPatch(cfg, { ui: { pointerSpeed: 9 } }), /Pointer speed/);
+
+  assert.equal(cfg.devices.autoFind, true);
+  assert.equal(cfg.ui.autoReconnect, true);
+  const toggles = applyConfigPatch(cfg, { autoFind: false, ui: { autoReconnect: false } });
+  assert.equal(toggles.devices.autoFind, false);
+  assert.equal(toggles.ui.autoReconnect, false);
+  assert.equal(publicConfig(toggles).devices.autoFind, false);
 });
 
 test('config: resetPairing makes a new code and drops the old token', (t) => {
@@ -347,7 +354,11 @@ test('bridge: missing TV and Onkyo addresses are found on the LAN and saved', as
     ])
   });
   assert.equal(deck.autoDiscoverDevices, false, 'injected mock devices skip automatic search');
+  deck.cfg.devices.autoFind = false;
   await deck.autoConfigureDevices();
+  assert.equal(deck.cfg.devices.tv.host, '', 'auto-find off skips the search');
+  await deck.autoConfigureDevices({ force: true });
+  deck.cfg.devices.autoFind = true;
   assert.equal(deck.cfg.devices.tv.host, '192.168.1.50');
   assert.equal(deck.cfg.devices.tv.protocol, 'legacy');
   assert.equal(deck.cfg.devices.onkyo.host, '192.168.1.60');

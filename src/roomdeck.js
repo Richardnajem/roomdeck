@@ -62,6 +62,7 @@ export class RoomDeck extends EventEmitter {
     this.started = false;
     this.subscriptions = [];
     this.autoConfiguring = false;
+    this.autoFindTimer = null;
     // Injected mock devices (tests) skip the automatic LAN search.
     this.autoDiscoverDevices = !(components.tv || components.onkyo);
   }
@@ -96,17 +97,32 @@ export class RoomDeck extends EventEmitter {
       this.subscriptions.push(() => this.logger.off?.('entry', onEntry));
     }
     this.logger?.log('info', 'bridge', `RoomDeck ${this.version} bridge started.`);
-    if (this.autoDiscoverDevices && (!this.cfg.devices.tv.host || !this.cfg.devices.onkyo.host)) {
-      this.autoConfigureDevices().catch(() => {});
+    if (this.autoDiscoverDevices && this.cfg.devices.autoFind !== false && (!this.cfg.devices.tv.host || !this.cfg.devices.onkyo.host)) {
+      this.autoConfigureDevices().then(() => this._scheduleAutoFind()).catch(() => {});
     }
+  }
+
+  /** Retry the local device search every minute while a TV or receiver address is still missing. */
+  _scheduleAutoFind() {
+    if (!this.started || !this.autoDiscoverDevices || this.cfg.devices.autoFind === false) return;
+    if (this.cfg.devices.tv.host && this.cfg.devices.onkyo.host) return;
+    if (this.autoFindTimer) return;
+    this.autoFindTimer = setTimeout(async () => {
+      this.autoFindTimer = null;
+      if (!this.started) return;
+      await this.autoConfigureDevices().catch(() => {});
+      this._scheduleAutoFind();
+    }, 60000);
+    this.autoFindTimer.unref?.();
   }
 
   /**
    * Fill any missing TV / Onkyo address from the local network, save it and connect.
    * Runs at start so the phone can control the devices without typing IP addresses.
    */
-  async autoConfigureDevices() {
+  async autoConfigureDevices({ force = false } = {}) {
     if (this.autoConfiguring) return;
+    if (!force && this.cfg.devices.autoFind === false) return;
     const needTv = !this.cfg.devices.tv.host;
     const needOnkyo = !this.cfg.devices.onkyo.host;
     if (!needTv && !needOnkyo) return;
@@ -154,6 +170,8 @@ export class RoomDeck extends EventEmitter {
     if (this.broadcastTimer) clearTimeout(this.broadcastTimer);
     if (this.autoApplyTimer) clearTimeout(this.autoApplyTimer);
     if (this.restartTimer) clearTimeout(this.restartTimer);
+    if (this.autoFindTimer) clearTimeout(this.autoFindTimer);
+    this.autoFindTimer = null;
     this.broadcastTimer = null;
     this.autoApplyTimer = null;
     this.restartTimer = null;
@@ -437,8 +455,20 @@ export class RoomDeck extends EventEmitter {
         saveConfig(next, this.dataDir);
         await this._applyConfig(old, next);
         this.logger?.log('info', 'settings', 'Settings saved from the phone.');
+        if (next.devices.autoFind !== false && (!next.devices.tv.host || !next.devices.onkyo.host)) {
+          this.autoConfigureDevices().then(() => this._scheduleAutoFind()).catch(() => {});
+        }
         this.broadcastState();
         return { config: publicConfig(this.cfg) };
+      }
+
+      case 'discover.auto': {
+        await this.autoConfigureDevices({ force: true });
+        this.broadcastState();
+        return {
+          config: publicConfig(this.cfg),
+          discovery: { ...this.discovery }
+        };
       }
 
       case 'discover.start': {

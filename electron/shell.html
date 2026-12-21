@@ -38,18 +38,40 @@
           </div>
         </div>
       </div>
-      <p class="pair-step"><strong>2. Open the remote and install it</strong></p>
+      <p class="pair-step"><strong>2. Connect and pair (easiest: scan this with the phone camera)</strong></p>
+      <div class="qr-row">
+        <img id="qrConnect" class="qr" alt="QR code to open the remote and pair">
+        <div class="qr-text">
+          <p>Chrome opens RoomDeck and pairs by itself with the code in this link. The phone must be on the same Wi-Fi and have the certificate.</p>
+          <code id="connectUrl">—</code>
+          <div class="pair-actions">
+            <button type="button" class="mini-btn" id="copyConnect">Copy connect link</button>
+          </div>
+        </div>
+      </div>
+      <p class="pair-step"><strong>3. Install the Android app (optional)</strong></p>
+      <div class="qr-row">
+        <img id="qrApk" class="qr" alt="QR code for the Android app download">
+        <div class="qr-text">
+          <p>Scan to open the latest release on the phone and download the APK. The APK finds this PC by itself after setup.</p>
+          <code id="apkUrl">—</code>
+          <div class="pair-actions">
+            <button type="button" class="mini-btn" id="copyApk">Copy APK link</button>
+          </div>
+        </div>
+      </div>
+      <p class="pair-step"><strong>4. Or type the app address and pairing code by hand</strong></p>
       <div class="qr-row">
         <img id="qrApp" class="qr" alt="QR code for the phone app">
         <div class="qr-text">
-          <p>After the certificate is installed, open this address in Chrome and tap <em>⋮ → Install app</em>:</p>
+          <p>Open this address in Chrome (after the certificate is installed) and tap <em>⋮ → Install app</em>:</p>
           <code id="appUrl">—</code>
           <div class="pair-actions">
             <button type="button" class="mini-btn" id="copyApp">Copy app address</button>
           </div>
         </div>
       </div>
-      <p class="pair-step"><strong>3. Type this pairing code on the phone</strong></p>
+      <p class="pair-step"><strong>Then type this pairing code on the phone (skip if you scanned the connect QR)</strong></p>
       <div class="code-row">
         <span id="pairCodeValue" class="pair-code">••••••</span>
         <button type="button" class="mini-btn" id="newCode">New code & disconnects old phone</button>

@@ -94,17 +94,28 @@ async function pairingInfo() {
   const primary = ips[0] || '127.0.0.1';
   const appUrl = `https://${primary}:${info.httpsPort}/`;
   const setupUrl = `http://${primary}:${info.httpPort}/`;
+  const pairCode = bridgeCfg?.pairCode || '';
+  const connectUrl = `${appUrl}?code=${pairCode}`;
+  const apkUrl = 'https://github.com/Richardnajem/roomdeck/releases/latest';
   let qrApp = '';
   let qrSetup = '';
+  let qrConnect = '';
+  let qrApk = '';
   try {
     qrApp = await QRCode.toDataURL(appUrl, { margin: 1, width: 220 });
     qrSetup = await QRCode.toDataURL(setupUrl, { margin: 1, width: 220 });
+    qrConnect = await QRCode.toDataURL(connectUrl, { margin: 1, width: 220 });
+    qrApk = await QRCode.toDataURL(apkUrl, { margin: 1, width: 220 });
   } catch { /* QR is optional */ }
   return {
     version: readVersion(),
-    pairCode: bridgeCfg?.pairCode || '',
+    pairCode,
     appUrl,
     setupUrl,
+    connectUrl,
+    apkUrl,
+    qrConnect,
+    qrApk,
     otherApps: ips.slice(1).map((ip) => `https://${ip}:${info.httpsPort}/`),
     httpPort: info.httpPort,
     httpsPort: info.httpsPort,

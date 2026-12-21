@@ -27,6 +27,7 @@ export function defaultConfig() {
     pairCode: null,
     tokenHash: null,
     devices: {
+      autoFind: true,
       tv: {
         name: 'Samsung UA85S9AR',
         subtitle: 'One Connect Box',
@@ -51,7 +52,8 @@ export function defaultConfig() {
       keepAwake: true,
       haptics: true,
       pointerSpeed: 1,
-      autoUpdate: true
+      autoUpdate: true,
+      autoReconnect: true
     },
     update: {
       feedUrl: ''
@@ -74,6 +76,7 @@ function mergeConfig(raw) {
     pairCode: typeof input.pairCode === 'string' ? input.pairCode : null,
     tokenHash: typeof input.tokenHash === 'string' ? input.tokenHash : null,
     devices: {
+      autoFind: typeof devices.autoFind === 'boolean' ? devices.autoFind : base.devices.autoFind,
       tv: { ...base.devices.tv, ...(devices.tv || {}) },
       onkyo: { ...base.devices.onkyo, ...(devices.onkyo || {}) },
       pc: { ...base.devices.pc, ...(devices.pc || {}) }
@@ -123,6 +126,7 @@ export function resetPairing(dataDir = DEFAULT_DATA_DIR) {
 export function publicConfig(cfg) {
   return {
     devices: {
+      autoFind: cfg.devices.autoFind !== false,
       tv: { ...cfg.devices.tv },
       onkyo: { ...cfg.devices.onkyo },
       pc: { ...cfg.devices.pc }
@@ -173,6 +177,8 @@ export function applyConfigPatch(cfg, patch) {
   if (!patch || typeof patch !== 'object') throw new Error('Settings are missing.');
   const next = structuredClone(cfg);
 
+  if ('autoFind' in patch) next.devices.autoFind = Boolean(patch.autoFind);
+
   if (patch.tv && typeof patch.tv === 'object') {
     const tv = patch.tv;
     if ('host' in tv) next.devices.tv.host = cleanHost(tv.host);
@@ -214,7 +220,7 @@ export function applyConfigPatch(cfg, patch) {
       if (![60, 75, 85].includes(v)) throw new Error('Dim level must be 60, 75 or 85 percent.');
       next.ui.dimLevel = v;
     }
-    for (const key of ['keepAwake', 'haptics', 'autoUpdate']) {
+    for (const key of ['keepAwake', 'haptics', 'autoUpdate', 'autoReconnect']) {
       if (key in ui) next.ui[key] = Boolean(ui[key]);
     }
     if ('pointerSpeed' in ui) {

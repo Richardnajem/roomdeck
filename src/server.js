@@ -82,6 +82,8 @@ async function main() {
   console.log('');
   console.log(`  Phone app:     ${appUrl}`);
   console.log(`  First-time setup (certificate + steps): ${setupUrl}`);
+  console.log(`  Connect link (opens the app and pairs by itself): ${appUrl}/?code=${cfg.pairCode}`);
+  console.log('  Android app: https://github.com/Richardnajem/roomdeck/releases/latest');
   console.log(`  PC helper:     ${process.platform === 'win32' ? 'built-in Windows input' : 'not available on this OS'}`);
   console.log('');
   if (!urls.length) {
@@ -101,8 +103,8 @@ async function main() {
   console.log('');
   console.log('  Setup QR (certificate + steps):');
   qrcode.generate(setupUrl, { small: true });
-  console.log('  App QR (after the certificate is installed):');
-  qrcode.generate(appUrl, { small: true });
+  console.log('  Connect QR (scan with the phone camera: installs the app and pairs by itself):');
+  qrcode.generate(`${appUrl}/?code=${cfg.pairCode}`, { small: true });
 
   const shutdown = async () => {
     console.log('\nStopping RoomDeck…');

@@ -4,6 +4,14 @@ const TAB_KEY = 'roomdeck.tab.v1';
 const BRIDGE_KEY = 'roomdeck.bridge.v1';
 const NATIVE_APP = location.protocol === 'capacitor:' || location.origin === 'https://localhost';
 const DESKTOP_APP = new URLSearchParams(location.search).get('desktop') === '1';
+const URL_CODE = (() => {
+  try {
+    const search = new URLSearchParams(location.search);
+    const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const code = String(search.get('code') || hash.get('code') || '').replace(/\D/g, '');
+    return code.length === 6 ? code : '';
+  } catch { return ''; }
+})();
 
 const FALLBACK_CATALOGS = {
   inputs: [
@@ -36,11 +44,12 @@ function blankState() {
     version: '', now: new Date().toISOString(),
     config: {
       devices: {
+        autoFind: true,
         pc: { name: 'Acer Predator Helios Neo 16S AI' },
         tv: { name: 'Samsung UA85S9AR', subtitle: 'One Connect Box', host: '', protocol: 'auto', port: null, mac: '' },
         onkyo: { name: 'Onkyo TX-NR626', host: '', port: 60128, volumeMax: 80 }
       },
-      ui: { autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true },
+      ui: { autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true, autoReconnect: true },
       update: { feedUrl: '' }
     },
     pc: { available: true, ready: false, backend: 'builtin', host: '', remoteMouse: { running: false, version: null }, lastError: null },
@@ -182,6 +191,30 @@ function setConn(status) {
   label.textContent = status === 'online' ? 'Online' : status === 'offline' ? 'Offline' : 'Connecting';
   $('offlineBanner')?.classList.toggle('hidden', status === 'online');
   updateBannersWrap();
+  if (openSheetName === 'settings') syncSettingsLive();
+}
+
+function clearUrlCode() {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('code');
+    url.hash = '';
+    history.replaceState(null, '', `${url.pathname}${url.search}`);
+  } catch { /* ignore */ }
+}
+
+async function pairWithCode(code) {
+  const res = await fetch(apiUrl('/api/pair'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code })
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* ignore */ }
+  if (!res.ok || !data.token) throw new Error(data.error || 'Could not pair. Type the code shown in the PC Phone setup panel.');
+  storeToken(data.token);
+  clearUrlCode();
+  return true;
 }
 
 function updateBannersWrap() {
@@ -274,6 +307,7 @@ function connectWS() {
         return;
       }
     }
+    if (state.config?.ui?.autoReconnect === false && !DESKTOP_APP) return;
     retries += 1;
     const wait = Math.min(8000, Math.round(900 * 1.7 ** Math.min(retries, 6)));
     reconnectTimer = setTimeout(connectWS, wait);
@@ -479,10 +513,21 @@ async function bootAfterBridge() {
     showBridge('No PC found on this Wi-Fi yet. Start RoomDeck on the PC, check that both are on the same Wi-Fi, then tap Search for my PC.');
     return;
   }
+  if (!token && URL_CODE) {
+    try {
+      await pairWithCode(URL_CODE);
+    } catch (e) {
+      showPair(e?.message || 'Could not pair. Type the code shown in the PC Phone setup panel.');
+      return;
+    }
+  }
   if (!token) { showPair(); return; }
   const status = await sessionStatus();
   if (status === 'invalid') {
     clearToken();
+    if (URL_CODE) {
+      try { await pairWithCode(URL_CODE); showApp(); connectWS(); return; } catch { /* show the pair screen below */ }
+    }
     showPair('The pairing is no longer valid. Enter the code shown in the bridge window on the PC.');
     return;
   }
@@ -872,7 +917,20 @@ function settingsTemplate() {
   const tv = c.devices.tv;
   const onkyo = c.devices.onkyo;
   const ui = c.ui;
+  const bridgeOnline = ws && ws.readyState === WebSocket.OPEN;
   return `
+    <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-activity"/></svg>Connection</h3>
+      <div class="status-line"><span>Bridge</span><span id="setBridgeStatus">${bridgeOnline ? `${statusChipMini('online')} Connected` : `${statusChipMini('offline')} Retrying…`}</span></div>
+      <div class="status-line"><span>Address</span><span id="setBridgeAddress">${esc(bridgeBase || location.origin)}</span></div>
+      <div class="btn-row">
+        <button class="btn small" type="button" data-action="reconnect">Reconnect now</button>
+        ${NATIVE_APP ? '<button class="btn small" type="button" data-action="find-bridge">Find my PC again</button>' : ''}
+        <button class="btn small ghost" type="button" data-action="change-bridge">Change address</button>
+      </div>
+      <label class="inline-toggle"><span>Reconnect automatically<small>Keeps trying, and reconnects at once when the PC is back or the phone wakes.</small></span><input id="chkAutoReconnect" class="switch" type="checkbox"${ui.autoReconnect !== false ? ' checked' : ''}></label>
+    </div>
+
     <div class="setting-card">
       <h3><svg class="icon"><use href="#i-mouse"/></svg>PC · ${esc(c.devices.pc.name)}</h3>
       <div class="status-line"><span>Helper</span><span id="setPcStatus">—</span></div>
@@ -905,8 +963,10 @@ function settingsTemplate() {
       <p class="card-sub">The receiver must be on Wi-Fi/Ethernet. Turn on <strong>Network Standby</strong> in its setup so it can wake from the app. If the Onkyo Remote app is connected, close it and wait a minute before RoomDeck connects.</p>
     </div>
 
+    <label class="inline-toggle"><span>Find TV and Onkyo automatically<small>Searches the local network when an address is empty. Keeps trying every minute.</small></span><input id="chkAutoFind" class="switch" type="checkbox"${c.devices.autoFind !== false ? ' checked' : ''}></label>
     <div class="btn-row">
-      <button class="btn" type="button" data-action="discover-start"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Find devices</button>
+      <button class="btn" type="button" data-action="auto-find-devices"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Auto-find TV & Onkyo</button>
+      <button class="btn" type="button" data-action="discover-start"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>List devices</button>
       <button class="btn primary" type="button" data-action="settings-save" id="settingsSaveBtn"><svg class="icon tiny-icon"><use href="#i-check"/></svg>Save & reconnect</button>
     </div>
     <div id="discoveryResults"></div>
@@ -971,6 +1031,9 @@ function syncSettingsLive() {
     else action.innerHTML = '';
   }
   if ($('setAppVersion')) $('setAppVersion').textContent = `RoomDeck ${state.version || '—'} · ${NATIVE_APP ? 'APK update' : DESKTOP_APP ? 'desktop build' : 'auto-update on'}`;
+  const connectedNow = ws && ws.readyState === WebSocket.OPEN;
+  setHtml('setBridgeStatus', connectedNow ? `${statusChipMini('online')} Connected` : `${statusChipMini('offline')} Retrying…`);
+  if ($('setBridgeAddress')) $('setBridgeAddress').textContent = bridgeBase || location.origin;
 }
 
 function syncInstallArea() {
@@ -1034,13 +1097,15 @@ function readSettingsForm() {
     tv: { host: val('setTvHost'), protocol: val('setTvProtocol'), port: val('setTvPort') === '' ? '' : Number(val('setTvPort')), mac: val('setTvMac') },
     onkyo: { host: val('setOnkyoHost'), port: Number(val('setOnkyoPort') || 0), volumeMax: Number(val('setOnkyoVolMax')) },
     pc: { name: val('setPcName') },
+    autoFind: checked('chkAutoFind'),
     ui: {
       autoDimSeconds: Number(val('setAutoDim')),
       dimLevel: Number(val('setDimLevel')),
       pointerSpeed: Number(val('setPointerSpeed')),
       keepAwake: checked('chkKeepAwake'),
       haptics: checked('chkHaptics'),
-      autoUpdate: checked('chkAutoUpdate')
+      autoUpdate: checked('chkAutoUpdate'),
+      autoReconnect: checked('chkAutoReconnect')
     },
     update: { feedUrl: val('setFeedUrl') }
   };
@@ -1905,6 +1970,18 @@ async function handleActionClick(target) {
     case 'discover-start':
       sendAction('discover.start').then(() => toast('Searching the local network…')).catch(() => {});
       break;
+    case 'auto-find-devices':
+      sendAction('discover.auto', {}, { timeout: 20000 }).then((res) => {
+        const dev = res?.config?.devices || {};
+        const found = [dev.tv?.host ? `TV ${dev.tv.host}` : '', dev.onkyo?.host ? `Onkyo ${dev.onkyo.host}` : ''].filter(Boolean);
+        toast(found.length ? `Found ${found.join(' and ')}. Connecting…` : 'No TV or Onkyo found yet. Check they are on the same Wi-Fi.');
+      }).catch(() => {});
+      break;
+    case 'find-bridge':
+      closeSheet();
+      showBridge('Looking for your PC on this Wi-Fi…');
+      searchBridgeAgain();
+      break;
     case 'discovery-use': useDiscoveryResult(target); break;
     case 'settings-save': await saveSettings(); break;
 
@@ -1988,6 +2065,15 @@ async function boot() {
   $('pairForm')?.addEventListener('submit', submitPair);
   $('bridgeForm')?.addEventListener('submit', submitBridge);
   $('bridgeSearch')?.addEventListener('click', () => { searchBridgeAgain(); });
+  const wakeReconnect = () => {
+    if (!DESKTOP_APP && !token) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    retries = 0;
+    connectWS();
+  };
+  window.addEventListener('online', wakeReconnect);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeReconnect(); });
   $('pairCode')?.addEventListener('input', () => {
     const input = $('pairCode');
     input.value = input.value.replace(/\D/g, '').slice(0, 6);

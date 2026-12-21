@@ -106,14 +106,20 @@ function renderInfo(info) {
   lastInfo = info;
   document.getElementById('setupUrl').textContent = info.setupUrl;
   document.getElementById('appUrl').textContent = info.appUrl;
+  document.getElementById('connectUrl').textContent = info.connectUrl || info.appUrl;
+  document.getElementById('apkUrl').textContent = info.apkUrl || '';
   document.getElementById('pairCodeValue').textContent = info.pairCode || '••••••';
   document.getElementById('otherUrls').textContent = info.otherApps?.length
     ? info.otherApps.join(', ')
     : 'none';
-  const qrSetup = document.getElementById('qrSetup');
-  const qrApp = document.getElementById('qrApp');
-  if (info.qrSetup) qrSetup.src = info.qrSetup; else qrSetup.removeAttribute('src');
-  if (info.qrApp) qrApp.src = info.qrApp; else qrApp.removeAttribute('src');
+  const setImage = (id, src) => {
+    const node = document.getElementById(id);
+    if (src) node.src = src; else node.removeAttribute('src');
+  };
+  setImage('qrSetup', info.qrSetup);
+  setImage('qrApp', info.qrApp);
+  setImage('qrConnect', info.qrConnect);
+  setImage('qrApk', info.qrApk);
 }
 
 async function refreshInfo() {
@@ -151,6 +157,12 @@ document.getElementById('copySetup').addEventListener('click', () => {
 });
 document.getElementById('copyApp').addEventListener('click', () => {
   if (lastInfo) copyText(lastInfo.appUrl, 'App address');
+});
+document.getElementById('copyConnect').addEventListener('click', () => {
+  if (lastInfo) copyText(lastInfo.connectUrl || lastInfo.appUrl, 'Connect link');
+});
+document.getElementById('copyApk').addEventListener('click', () => {
+  if (lastInfo) copyText(lastInfo.apkUrl || '', 'APK link');
 });
 document.getElementById('newCode').addEventListener('click', async () => {
   if (!window.roomdeckInfo) return;
