@@ -437,6 +437,66 @@ function showBridge(message = '') {
   }
 }
 
+function parseConnectText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  if (/^\d{6}$/.test(raw)) return bridgeBase ? { url: bridgeBase, code: raw } : null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return null;
+    const hash = new URLSearchParams(u.hash.replace(/^#/, ''));
+    const codeRaw = String(u.searchParams.get('code') || hash.get('code') || '');
+    const code = (codeRaw.match(/\d{6}/) || [''])[0];
+    if (!code) return null;
+    const base = normalizeBridgeUrl(`${u.protocol}//${u.host}`);
+    return { url: base, code };
+  } catch { return null; }
+}
+
+async function scanQrConnect() {
+  const plugin = window.Capacitor?.Plugins?.QrScan || null;
+  const onBridge = !$('bridgeScreen')?.classList.contains('hidden');
+  const err = onBridge ? $('bridgeError') : $('pairError');
+  const showError = (msg) => { if (err) { err.textContent = msg; err.classList.remove('hidden'); } };
+  if (!plugin) { showError('QR scanning needs the latest RoomDeck APK.'); return; }
+  let text = '';
+  try {
+    const res = await plugin.scan();
+    text = String(res?.text || '').trim();
+  } catch (e) {
+    const msg = String(e?.message || e || 'unknown error');
+    if (/cancel/i.test(msg)) return;
+    showError(`Could not open the QR scanner: ${msg}`);
+    return;
+  }
+  const parsed = parseConnectText(text);
+  if (!parsed) {
+    showError('That QR is not a RoomDeck connect code. Use the connect QR in the PC Phone setup panel.');
+    return;
+  }
+  if (parsed.url !== bridgeBase) {
+    bridgeBase = parsed.url;
+    try { localStorage.setItem(BRIDGE_KEY, bridgeBase); } catch { /* ignore */ }
+    clearToken();
+  }
+  if (!(await probeBridge(bridgeBase))) {
+    showError('Found the link, but the PC does not answer. Check the PC is on and on the same Wi-Fi.');
+    return;
+  }
+  if (parsed.code) {
+    try {
+      await pairWithCode(parsed.code);
+    } catch (e) {
+      showError(e?.message || 'Could not pair with that code. Get a new code on the PC and scan again.');
+      return;
+    }
+  }
+  if (err) err.classList.add('hidden');
+  $('bridgeScreen')?.classList.add('hidden');
+  if (token) { showApp(); connectWS(); }
+  else showPair('Scan the connect QR again, or type the pairing code from the PC Phone setup panel.');
+}
+
 async function searchBridgeAgain() {
   const button = $('bridgeSearch');
   const err = $('bridgeError');
@@ -2065,6 +2125,12 @@ async function boot() {
   $('pairForm')?.addEventListener('submit', submitPair);
   $('bridgeForm')?.addEventListener('submit', submitBridge);
   $('bridgeSearch')?.addEventListener('click', () => { searchBridgeAgain(); });
+  if (window.Capacitor?.Plugins?.QrScan) {
+    $('bridgeQr')?.classList.remove('hidden');
+    $('pairQr')?.classList.remove('hidden');
+    $('bridgeQr')?.addEventListener('click', () => { scanQrConnect(); });
+    $('pairQr')?.addEventListener('click', () => { scanQrConnect(); });
+  }
   const wakeReconnect = () => {
     if (!DESKTOP_APP && !token) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;

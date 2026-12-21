@@ -8,6 +8,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(BridgeDiscoveryPlugin.class);
+        registerPlugin(QrScanPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

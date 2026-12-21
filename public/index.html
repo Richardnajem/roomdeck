@@ -64,6 +64,7 @@
       <button type="submit" id="bridgeSubmit" class="btn primary wide">Connect</button>
     </form>
     <button type="button" id="bridgeSearch" class="btn wide" style="margin-top:10px">Search for my PC</button>
+    <button type="button" id="bridgeQr" class="btn wide hidden" style="margin-top:10px">Scan QR code from PC</button>
     <p id="bridgeError" class="form-error hidden" role="alert"></p>
     <p class="tiny">RoomDeck finds your PC on the same Wi-Fi and connects by itself. If it does not, open the <strong>Phone setup</strong> panel in the RoomDeck desktop window and install the certificate once.</p>
   </div>
@@ -80,6 +81,7 @@
       <input id="pairCode" class="code-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="••••••" autocomplete="one-time-code" enterkeyhint="done">
       <button type="submit" id="pairSubmit" class="btn primary wide">Pair</button>
     </form>
+    <button type="button" id="pairQr" class="btn wide hidden" style="margin-top:10px">Scan QR code from PC</button>
     <p id="pairError" class="form-error hidden" role="alert"></p>
     <p class="tiny">The code is printed in the bridge window on the PC. Run <code>npm run new-code</code> there to replace it.</p>
   </div>
