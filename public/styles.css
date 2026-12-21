@@ -525,13 +525,14 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
   /* Tab 1: PC */
   #panel-pc.active {
     grid-template-columns: minmax(0, 1.3fr) minmax(320px, .85fr);
-    grid-template-areas: "head head" "meta meta" "pad tools" "padactions tools";
+    grid-template-areas: "head head" "meta meta" "pad tools" "padactions tools" "widgets widgets";
   }
   #panel-pc .device-head { grid-area: head; }
   #panel-pc .meta-line { grid-area: meta; margin-top: 0; }
   #panel-pc .touchpad { grid-area: pad; height: min(50vh, 500px); min-height: 340px; margin-top: 0; border-radius: 28px; }
   #panel-pc .pad-actions { grid-area: padactions; margin-top: 0; gap: 10px; }
   #panel-pc .pad-btn { height: 52px; min-height: 52px; border-radius: 15px; font-size: 14px; }
+  #panel-pc #widgets-pc { grid-area: widgets; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; margin-top: 0; }
   #panel-pc .tool-grid { grid-area: tools; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 0; align-content: start; }
   #panel-pc .tool { min-height: 126px; gap: 7px; border-radius: 20px; background: #070709; }
   #panel-pc .tool .icon { width: 27px; height: 27px; }
@@ -543,11 +544,12 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
   /* Tab 2: TV */
   #panel-tv.active {
     grid-template-columns: minmax(0, 1.1fr) minmax(320px, .9fr);
-    grid-template-areas: "head head" "meta meta" "notice notice" "toprow toprow" "layout shortcuts" "layout tools";
+    grid-template-areas: "head head" "meta meta" "notice notice" "toprow toprow" "layout shortcuts" "layout tools" "widgets widgets";
   }
   #panel-tv .device-head { grid-area: head; }
   #panel-tv .meta-line { grid-area: meta; margin-top: 0; }
   #panel-tv #tvNotice { grid-area: notice; margin: 0; }
+  #panel-tv #widgets-tv { grid-area: widgets; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; margin-top: 0; }
   #panel-tv .tv-top-row { grid-area: toprow; max-width: 640px; margin-top: 0; gap: 10px; }
   #panel-tv .pill-btn { height: 50px; border-radius: 16px; font-size: 13.5px; }
   #panel-tv .tv-layout { grid-area: layout; margin-top: 0; min-height: 380px; padding: 8px 0 12px; }
@@ -566,10 +568,11 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
   /* Tab 3: Onkyo */
   #panel-onkyo.active {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "head head" "notice notice" "hero inputhead" "hero inputs" "hero modehead" "hero modes" "zone2 zone2" "more more";
+    grid-template-areas: "head head" "notice notice" "widgets widgets" "hero inputhead" "hero inputs" "hero modehead" "hero modes" "zone2 zone2" "more more";
   }
   #panel-onkyo .device-head { grid-area: head; }
   #panel-onkyo #onkyoNotice { grid-area: notice; margin: 0; }
+  #panel-onkyo #widgets-onkyo { grid-area: widgets; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; margin-top: 0; }
   #panel-onkyo .onkyo-hero { grid-area: hero; margin-top: 0; padding: 22px 22px 20px; align-self: stretch; border-radius: 24px; }
   #panel-onkyo .onkyo-hero + .section-head { grid-area: inputhead; margin-top: 2px; }
   #panel-onkyo #onkyoInputs { grid-area: inputs; }
@@ -663,13 +666,14 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
   /* Tab 1: PC */
   #panel-pc.active {
     grid-template-columns: minmax(0, 1.3fr) minmax(320px, .85fr);
-    grid-template-areas: "head head" "meta meta" "pad tools" "padactions tools";
+    grid-template-areas: "head head" "meta meta" "pad tools" "padactions tools" "widgets widgets";
   }
   #panel-pc .device-head { grid-area: head; }
   #panel-pc .meta-line { grid-area: meta; margin-top: 0; }
   #panel-pc .touchpad { grid-area: pad; height: min(50vh, 500px); min-height: 340px; margin-top: 0; border-radius: 28px; }
   #panel-pc .pad-actions { grid-area: padactions; margin-top: 0; gap: 10px; }
   #panel-pc .pad-btn { height: 52px; min-height: 52px; border-radius: 15px; font-size: 14px; }
+  #panel-pc #widgets-pc { grid-area: widgets; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; margin-top: 0; }
   #panel-pc .tool-grid { grid-area: tools; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 0; align-content: start; }
   #panel-pc .tool { min-height: 126px; gap: 7px; border-radius: 20px; background: #070709; }
   #panel-pc .tool .icon { width: 27px; height: 27px; }
@@ -681,11 +685,12 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
   /* Tab 2: TV */
   #panel-tv.active {
     grid-template-columns: minmax(0, 1.1fr) minmax(320px, .9fr);
-    grid-template-areas: "head head" "meta meta" "notice notice" "toprow toprow" "layout shortcuts" "layout tools";
+    grid-template-areas: "head head" "meta meta" "notice notice" "toprow toprow" "layout shortcuts" "layout tools" "widgets widgets";
   }
   #panel-tv .device-head { grid-area: head; }
   #panel-tv .meta-line { grid-area: meta; margin-top: 0; }
   #panel-tv #tvNotice { grid-area: notice; margin: 0; }
+  #panel-tv #widgets-tv { grid-area: widgets; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; margin-top: 0; }
   #panel-tv .tv-top-row { grid-area: toprow; max-width: 640px; margin-top: 0; gap: 10px; }
   #panel-tv .pill-btn { height: 50px; border-radius: 16px; font-size: 13.5px; }
   #panel-tv .tv-layout { grid-area: layout; margin-top: 0; min-height: 380px; padding: 8px 0 12px; }
@@ -704,10 +709,11 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
   /* Tab 3: Onkyo */
   #panel-onkyo.active {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "head head" "notice notice" "hero inputhead" "hero inputs" "hero modehead" "hero modes" "zone2 zone2" "more more";
+    grid-template-areas: "head head" "notice notice" "widgets widgets" "hero inputhead" "hero inputs" "hero modehead" "hero modes" "zone2 zone2" "more more";
   }
   #panel-onkyo .device-head { grid-area: head; }
   #panel-onkyo #onkyoNotice { grid-area: notice; margin: 0; }
+  #panel-onkyo #widgets-onkyo { grid-area: widgets; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; margin-top: 0; }
   #panel-onkyo .onkyo-hero { grid-area: hero; margin-top: 0; padding: 22px 22px 20px; align-self: stretch; border-radius: 24px; }
   #panel-onkyo .onkyo-hero + .section-head { grid-area: inputhead; margin-top: 2px; }
   #panel-onkyo #onkyoInputs { grid-area: inputs; }
@@ -741,16 +747,23 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
 }
 
 /* ------------------------------ widgets, media remote, routines, checklist ------------------------------ */
+.head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.tab-widget-btn { width: 32px; height: 32px; border-radius: 10px; margin-top: 3px; }
+.tab-widget-btn .icon { width: 17px; height: 17px; }
+.tab-pick-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 2px 0 8px; }
+.tab-pick { height: 38px; padding: 0 4px; border-radius: 12px; background: #0a0a0c; border: 1px solid #1f1f26; color: #a9a9b4; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.tab-pick.is-active { background: rgba(var(--pc-rgb), .14); border-color: rgba(var(--pc-rgb), .6); color: #f0d6a2; }
 .widgets { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .widget { background: #070709; border: 1px solid #19191e; border-radius: 18px; padding: 10px 12px; }
-.widget-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.widget-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
+.widget-head button { cursor: pointer; }
 .widget-title { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; color: #85808f; }
 .widget-link { font-size: 11.5px; font-weight: 600; color: #b9a77c; padding: 4px 2px; }
 .status-widget { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
 .status-widget .status-item { flex: 1; min-width: 0; }
-.widget-grip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 30px; border-radius: 8px; color: #6d6d78; font-size: 14px; letter-spacing: -2px; touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; }
+.widget-grip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 10px; color: #7b7b86; font-size: 16px; letter-spacing: -2px; touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; background: #0b0b0e; border: 1px solid #1c1c22; }
 .widget-grip:active { color: #d6ba82; }
-.widget.dragging { border-color: rgba(var(--pc-rgb), .7); box-shadow: 0 10px 30px rgba(0,0,0,.55), 0 0 0 1px rgba(var(--pc-rgb), .25); opacity: .92; z-index: 5; position: relative; }
+.widget.dragging { border-color: rgba(var(--pc-rgb), .7); box-shadow: 0 10px 30px rgba(0,0,0,.55), 0 0 0 1px rgba(var(--pc-rgb), .25); opacity: .92; z-index: 5; position: relative; transform: scale(1.01); }
 .status-item { height: 38px; border-radius: 12px; background: #0a0a0c; border: 1px solid #1b1b21; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: #bcbcc6; }
 .status-item .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(106,163,111,.55); }
 .status-item .dot.wait { background: var(--warn); }
@@ -766,6 +779,9 @@ input.switch:checked::after { transform: translateX(18px); background: #e6c283; 
 .media-btn { height: 66px; border-radius: 19px; background: #0b0b0e; border: 1px solid #23232a; color: #d2d2da; font-size: 25px; display: inline-flex; align-items: center; justify-content: center; }
 .media-btn.play { height: 78px; font-size: 34px; background: rgba(var(--pc-rgb), .18); border-color: rgba(var(--pc-rgb), .66); color: #f6e0b4; box-shadow: 0 0 22px rgba(var(--pc-rgb), .12); }
 .media-btn:active { background: rgba(var(--pc-rgb), .28); }
+.media-seek { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 9px; }
+.media-seek-btn { height: 44px; border-radius: 14px; background: #0a0a0c; border: 1px solid #1d1d23; color: #c8c8d0; font-size: 14px; font-weight: 600; letter-spacing: .02em; }
+.media-seek-btn:active { background: rgba(var(--pc-rgb), .22); }
 .media-vol { display: grid; grid-template-columns: 1fr 1.6fr 1fr; gap: 9px; margin-top: 9px; }
 .media-vol-btn { height: 54px; border-radius: 16px; background: #0a0a0c; border: 1px solid #1d1d23; color: #c8c8d0; font-size: 21px; font-weight: 600; }
 .media-vol-btn.accent { border-color: rgba(var(--pc-rgb), .4); color: #e3c48e; font-size: 15px; letter-spacing: .04em; }
@@ -840,6 +856,18 @@ body[data-design="big"] .tab { height: 62px; font-size: 11px; }
 .onkyo-remote-btn .icon { width: 20px; height: 20px; }
 .onkyo-remote-btn.is-active { background: rgba(var(--onkyo-rgb), .2); border-color: rgba(var(--onkyo-rgb), .7); color: #f0e9ff; }
 .onkyo-remote-row.small .onkyo-remote-btn { height: 40px; font-size: 11.5px; border-radius: 12px; }
+.onkyo-keypad { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 9px; margin-top: 9px; align-items: center; }
+.onkyo-dpad { width: 100%; max-width: 190px; aspect-ratio: 1; margin: 0 auto; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); gap: 5px; padding: 5px; border-radius: 22px; background: radial-gradient(circle at 50% 45%, #0f0d16 0%, #07060b 65%, #030304 100%); border: 1px solid #1b1926; }
+.onkyo-dpad-btn { border-radius: 12px; background: #0b0a0f; border: 1px solid #23202d; color: #d6cdf0; display: inline-flex; align-items: center; justify-content: center; }
+.onkyo-dpad-btn:active { background: rgba(var(--onkyo-rgb), .2); }
+.onkyo-dpad-btn .icon { width: 20px; height: 20px; }
+.onkyo-dpad-btn.up { grid-column: 2; grid-row: 1; }
+.onkyo-dpad-btn.left { grid-column: 1; grid-row: 2; }
+.onkyo-dpad-btn.right { grid-column: 3; grid-row: 2; }
+.onkyo-dpad-btn.down { grid-column: 2; grid-row: 3; }
+.onkyo-dpad-btn.ok { grid-column: 2; grid-row: 2; border-radius: 50%; background: rgba(var(--onkyo-rgb), .14); border-color: rgba(var(--onkyo-rgb), .58); color: #efe8ff; font-size: 13px; font-weight: 700; letter-spacing: .06em; }
+.onkyo-key-stack { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: center; }
+.onkyo-key-stack .onkyo-remote-btn { height: 42px; font-size: 11.5px; border-radius: 12px; }
 .onkyo-remote-read { text-align: center; line-height: 1.05; }
 .onkyo-remote-read strong { display: block; font-size: 24px; font-weight: 500; color: #eeeaff; font-variant-numeric: tabular-nums; }
 .onkyo-remote-read small { display: block; margin-top: 2px; font-size: 9px; letter-spacing: .06em; text-transform: uppercase; color: #8d86a0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

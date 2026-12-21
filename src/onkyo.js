@@ -42,6 +42,20 @@ export const LISTENING_MODES = [
 
 export const RAW_COMMAND_RE = /^[A-Z0-9]{3}[A-Z0-9+\-]{0,12}$/;
 
+/** Normal remote keys (the receiver's on-screen menu / NET navigation). */
+export const ONKYO_KEYS = {
+  up: 'OSDUP',
+  down: 'OSDDOWN',
+  left: 'OSDLEFT',
+  right: 'OSDRIGHT',
+  enter: 'OSDENTER',
+  exit: 'OSDEXIT',
+  back: 'OSDEXIT',
+  home: 'OSDHOME',
+  menu: 'OSDMENU',
+  quick: 'OSDQUICK'
+};
+
 /** Build one eISCP packet. Data is an ISCP message such as "PWR01" or "MVL32". */
 export function buildIscpPacket(command, unit = '1') {
   if (!RAW_COMMAND_RE.test(command) && command !== 'ECNQSTN') {
@@ -401,6 +415,13 @@ export class OnkyoClient extends EventEmitter {
 
   stepMode(direction) {
     this.send(direction === 'up' ? 'LMDUP' : 'LMDDOWN');
+  }
+
+  /** Send a normal remote key (up/down/left/right/OK/back/home/menu). */
+  key(name) {
+    const cmd = ONKYO_KEYS[String(name || '').toLowerCase()];
+    if (!cmd) throw new Error('Unknown receiver key.');
+    this.send(cmd);
   }
 
   zone2Power(on) {

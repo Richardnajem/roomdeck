@@ -9,7 +9,7 @@ import {
 } from '../src/config.js';
 import { checkPairCode, isValidToken, issueToken, PairLimiter } from '../src/auth.js';
 import {
-  buildIscpPacket, EiscpStreamParser, parseIscpMessage, encodeVolume, decodeVolume
+  buildIscpPacket, EiscpStreamParser, parseIscpMessage, encodeVolume, decodeVolume, ONKYO_KEYS
 } from '../src/onkyo.js';
 import {
   buildMagicPacket, buildLegacyHandshake, buildLegacyKeyFrame, LegacyFrameParser, classifyLegacyResponse,
@@ -82,6 +82,31 @@ test('config: defaults hide secrets and settings patches are validated', (t) => 
   assert.equal(publicConfig(toggles).devices.autoFind, false);
 });
 
+test('config: widgets are switched and ordered per tab; Onkyo remote is Onkyo-only', (t) => {
+  const dir = tmp(t);
+  const cfg = loadConfig(dir);
+  assert.equal(cfg.ui.widgetsByTab.pc.onkyo, false);
+  assert.equal(cfg.ui.widgetsByTab.pc.media, true);
+  assert.equal(cfg.ui.widgetsByTab.tv.media, false);
+  assert.equal(cfg.ui.widgetsByTab.onkyo.onkyo, true);
+  assert.deepEqual(cfg.ui.widgetOrderByTab.onkyo, ['status', 'routines', 'onkyo']);
+
+  const next = applyConfigPatch(cfg, {
+    ui: {
+      widgetsByTab: { pc: { status: false, onkyo: true }, tv: { routines: false } },
+      widgetOrderByTab: { onkyo: ['onkyo', 'status'], pc: ['bogus', 'media', 'status'] }
+    }
+  });
+  assert.equal(next.ui.widgetsByTab.pc.status, false);
+  assert.equal(next.ui.widgetsByTab.pc.onkyo, false, 'Onkyo remote stays off the PC tab');
+  assert.equal(next.ui.widgetsByTab.tv.routines, false);
+  assert.deepEqual(next.ui.widgetOrderByTab.onkyo, ['onkyo', 'status', 'routines']);
+  assert.deepEqual(next.ui.widgetOrderByTab.pc, ['media', 'status', 'routines']);
+  const pub = publicConfig(next);
+  assert.equal(pub.ui.widgetsByTab.tv.routines, false);
+  assert.deepEqual(pub.ui.widgetOrderByTab.onkyo, ['onkyo', 'status', 'routines']);
+});
+
 test('config: resetPairing makes a new code and drops the old token', (t) => {
   const dir = tmp(t);
   const cfg = loadConfig(dir);
@@ -149,6 +174,17 @@ test('Onkyo: stream parser handles split packets, several packets and noise', ()
   assert.deepEqual(parser.push(Buffer.concat([Buffer.from('junk'), buildIscpPacket('AMT00')])), ['AMT00']);
   assert.equal(parseIscpMessage(Buffer.from('!1PWR01\x1a\r\n')), 'PWR01');
   assert.equal(parseIscpMessage(Buffer.from('!xECNQSTN\r')), 'ECNQSTN');
+});
+
+test('Onkyo: normal remote keys map to OSD eISCP commands', () => {
+  assert.equal(ONKYO_KEYS.up, 'OSDUP');
+  assert.equal(ONKYO_KEYS.down, 'OSDDOWN');
+  assert.equal(ONKYO_KEYS.left, 'OSDLEFT');
+  assert.equal(ONKYO_KEYS.right, 'OSDRIGHT');
+  assert.equal(ONKYO_KEYS.enter, 'OSDENTER');
+  assert.equal(ONKYO_KEYS.home, 'OSDHOME');
+  assert.equal(ONKYO_KEYS.menu, 'OSDMENU');
+  assert.equal(ONKYO_KEYS.exit, 'OSDEXIT');
 });
 
 test('Onkyo: volume conversion follows the 0-80 and 0-100 scales', () => {

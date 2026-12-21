@@ -51,7 +51,22 @@ function blankState() {
         onkyo: { name: 'Onkyo TX-NR626', host: '', port: 60128, volumeMax: 80, volumeLimit: 100 },
         pc: { name: 'Acer Predator Helios Neo 16S AI', mac: '', apps: [] }
       },
-      ui: { autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true, autoReconnect: true, design: 'classic', widgets: { status: true, routines: true, media: true, onkyo: true }, widgetOrder: ['status', 'routines', 'media', 'onkyo'], longPress: 'drag', checklistDone: false },
+      ui: {
+        autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true, autoReconnect: true, design: 'classic',
+        widgets: { status: true, routines: true, media: true, onkyo: true },
+        widgetsByTab: {
+          pc: { status: true, routines: true, media: true, onkyo: false },
+          tv: { status: true, routines: true, media: false, onkyo: false },
+          onkyo: { status: true, routines: true, media: false, onkyo: true }
+        },
+        widgetOrder: ['status', 'routines', 'media', 'onkyo'],
+        widgetOrderByTab: {
+          pc: ['status', 'routines', 'media'],
+          tv: ['status', 'routines'],
+          onkyo: ['status', 'routines', 'onkyo']
+        },
+        longPress: 'drag', checklistDone: false
+      },
       update: { feedUrl: '' },
       routines: [],
       pairedAt: null
@@ -133,6 +148,34 @@ async function discoverBridge() {
   } catch { return ''; }
 }
 
+function mergeUiConfig(baseUi, rawUi) {
+  const ui = rawUi && typeof rawUi === 'object' ? rawUi : {};
+  const allowed = { pc: ['status', 'routines', 'media'], tv: ['status', 'routines'], onkyo: ['status', 'routines', 'onkyo'] };
+  const merged = { ...baseUi, ...ui };
+  merged.widgets = { ...baseUi.widgets, ...(ui.widgets && typeof ui.widgets === 'object' ? ui.widgets : {}) };
+  const hasByTab = Boolean(ui.widgetsByTab && typeof ui.widgetsByTab === 'object');
+  merged.widgetsByTab = {};
+  merged.widgetOrderByTab = {};
+  for (const tab of ['pc', 'tv', 'onkyo']) {
+    const idList = ['status', 'routines', 'media', 'onkyo'];
+    const savedTab = hasByTab && ui.widgetsByTab[tab] && typeof ui.widgetsByTab[tab] === 'object' ? ui.widgetsByTab[tab] : {};
+    const tabMap = {};
+    for (const id of idList) {
+      if (!allowed[tab].includes(id)) tabMap[id] = false;
+      else if (id in savedTab) tabMap[id] = savedTab[id] !== false;
+      else if (!hasByTab && id in merged.widgets) tabMap[id] = merged.widgets[id] !== false;
+      else tabMap[id] = baseUi.widgetsByTab[tab][id] !== false;
+    }
+    merged.widgetsByTab[tab] = tabMap;
+    const order = ui.widgetOrderByTab?.[tab] ?? baseUi.widgetOrderByTab[tab];
+    const clean = [];
+    for (const id of Array.isArray(order) ? order : []) if (allowed[tab].includes(id) && !clean.includes(id)) clean.push(id);
+    for (const id of allowed[tab]) if (!clean.includes(id)) clean.push(id);
+    merged.widgetOrderByTab[tab] = clean;
+  }
+  return merged;
+}
+
 function loadCachedState() {
   try {
     const raw = JSON.parse(localStorage.getItem(STATE_KEY) || 'null');
@@ -143,7 +186,7 @@ function loadCachedState() {
       config: {
         ...base.config, ...raw.config,
         devices: { ...base.config.devices, ...(raw.config.devices || {}) },
-        ui: { ...base.config.ui, ...(raw.config.ui || {}), widgets: { ...base.config.ui.widgets, ...(raw.config.ui?.widgets || {}) } }
+        ui: mergeUiConfig(base.config.ui, raw.config.ui)
       }
     };
   } catch { return null; }
@@ -168,6 +211,9 @@ let reconnectTimer = null;
 let staleDrag = false;
 let dragLock = false;
 let openSheetName = null;
+let widgetsSheetTab = 'pc';
+let apkUpdate = null;
+let lastApkCheck = 0;
 let modalOpen = false;
 let logEntries = [];
 let unreadLogs = 0;
@@ -188,12 +234,36 @@ const DESIGNS = [
   ['ocean', 'Ocean', 'Calm blue and teal tones with rounded controls.'],
   ['mono', 'Mono', 'Plain, flat, high-contrast and simple.']
 ];
-const DEFAULT_WIDGET_ORDER = ['status', 'routines', 'media', 'onkyo'];
-function widgetOrder() {
-  const list = Array.isArray(state.config?.ui?.widgetOrder) ? state.config.ui.widgetOrder : [];
+const WIDGET_TABS = {
+  status: ['pc', 'tv', 'onkyo'],
+  routines: ['pc', 'tv', 'onkyo'],
+  media: ['pc'],
+  onkyo: ['onkyo']
+};
+const TAB_NAMES = { pc: 'Remote Mouse', tv: 'TV Remote', onkyo: 'Onkyo Remote' };
+const WIDGET_IDS = Object.keys(WIDGET_TABS);
+function widgetAllowedOnTab(id, tab) { return (WIDGET_TABS[id] || []).includes(tab); }
+function widgetsForTab(tab) {
+  const ui = state.config?.ui || {};
+  const legacy = ui.widgets || {};
+  const byTab = ui.widgetsByTab?.[tab];
+  const out = {};
+  for (const id of WIDGET_IDS) {
+    if (!widgetAllowedOnTab(id, tab)) { out[id] = false; continue; }
+    if (byTab && typeof byTab === 'object' && id in byTab) out[id] = byTab[id] !== false;
+    else out[id] = legacy[id] !== false;
+  }
+  return out;
+}
+function widgetOrder(tab = currentTab) {
+  const allowed = WIDGET_IDS.filter((id) => widgetAllowedOnTab(id, tab));
+  const byTab = state.config?.ui?.widgetOrderByTab?.[tab];
+  const list = Array.isArray(byTab)
+    ? byTab
+    : (Array.isArray(state.config?.ui?.widgetOrder) ? state.config.ui.widgetOrder : []);
   const out = [];
-  for (const id of list) if (DEFAULT_WIDGET_ORDER.includes(id) && !out.includes(id)) out.push(id);
-  for (const id of DEFAULT_WIDGET_ORDER) if (!out.includes(id)) out.push(id);
+  for (const id of list) if (allowed.includes(id) && !out.includes(id)) out.push(id);
+  for (const id of allowed) if (!out.includes(id)) out.push(id);
   return out;
 }
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -201,6 +271,8 @@ const ROUTINE_STEPS = [
   ['PC Play / Pause', 'pc.media', { media: 'playpause' }],
   ['PC Next track', 'pc.media', { media: 'next' }],
   ['PC Previous track', 'pc.media', { media: 'previous' }],
+  ['PC Seek back 10s', 'pc.key', { keys: 'left' }],
+  ['PC Seek forward 10s', 'pc.key', { keys: 'right' }],
   ['PC Volume up', 'pc.volume', { direction: 'up' }],
   ['PC Volume down', 'pc.volume', { direction: 'down' }],
   ['PC Mute', 'pc.volume', { direction: 'mute' }],
@@ -226,7 +298,7 @@ const ROUTINE_STEPS = [
 const QUEUEABLE = new Set([
   'pc.click', 'pc.key', 'pc.media', 'pc.volume', 'pc.launch', 'pc.power',
   'tv.key', 'tv.wake', 'tv.app',
-  'onkyo.power', 'onkyo.volume', 'onkyo.volumeStep', 'onkyo.mute', 'onkyo.input', 'onkyo.mode', 'onkyo.modeStep',
+  'onkyo.power', 'onkyo.volume', 'onkyo.volumeStep', 'onkyo.mute', 'onkyo.input', 'onkyo.mode', 'onkyo.modeStep', 'onkyo.key',
   'onkyo.zone2.power', 'onkyo.zone2.volume', 'onkyo.zone2.mute', 'onkyo.zone2.input'
 ]);
 let stickyMods = new Set();
@@ -438,7 +510,7 @@ function handleMessage(msg) {
       config: {
         ...base.config, ...(next.config || {}),
         devices: { ...base.config.devices, ...(next.config?.devices || {}) },
-        ui: { ...base.config.ui, ...(next.config?.ui || {}), widgets: { ...base.config.ui.widgets, ...(next.config?.ui?.widgets || {}) } }
+        ui: mergeUiConfig(base.config.ui, next.config?.ui)
       }
     };
     saveStateSoon();
@@ -638,6 +710,52 @@ function versionIsNewer(latest, current) {
     if (diff !== 0) return diff > 0;
   }
   return false;
+}
+
+function apkUpdatePlugin() {
+  return window.Capacitor?.Plugins?.AppUpdate || null;
+}
+
+/** Auto-detect a newer APK on GitHub and show an install banner. */
+async function checkAndroidUpdate({ silent = true } = {}) {
+  const plugin = apkUpdatePlugin();
+  if (!plugin) return;
+  lastApkCheck = Date.now();
+  try {
+    const [info, release] = await Promise.all([plugin.info(), plugin.latest()]);
+    const current = String(info?.versionName || '0.0.0');
+    const latest = String(release?.tag || '').replace(/^v/i, '');
+    const apkUrl = String(release?.apkUrl || '');
+    if (latest && /^https:\/\//.test(apkUrl) && versionIsNewer(latest, current)) {
+      apkUpdate = { version: latest, url: apkUrl, current };
+      renderBanners();
+      if (!silent) toast(`RoomDeck ${latest} is available on GitHub.`);
+    } else {
+      if (apkUpdate) { apkUpdate = null; renderBanners(); }
+      if (!silent) toast(`RoomDeck ${current} is the latest version.`);
+    }
+  } catch (e) {
+    if (!silent) toast(e?.message || 'Could not check GitHub for updates.', true);
+  }
+}
+
+async function installAndroidUpdate() {
+  const plugin = apkUpdatePlugin();
+  if (!plugin) { toast('Updating needs the RoomDeck Android app.', true); return; }
+  try {
+    haptic(6);
+    let url = apkUpdate?.url || '';
+    if (!url) {
+      const release = await plugin.latest();
+      url = String(release?.apkUrl || '');
+    }
+    if (!/^https:\/\//.test(url)) throw new Error('No RoomDeck APK found in the latest release.');
+    toast(`Downloading RoomDeck ${apkUpdate?.version || ''}…`.replace('  ', ' '));
+    await plugin.install({ url });
+    toast('Android installer opened. Tap Install.');
+  } catch (e) {
+    toast(e?.message || 'Update failed. Try again.', true);
+  }
 }
 
 async function updateAndroidApp() {
@@ -983,6 +1101,11 @@ function openSheet(name, options = {}) {
         <button class="key-btn" type="button" data-action="pc-media" data-media="next">Next ⏭</button>
         <button class="key-btn" type="button" data-action="pc-media" data-media="stop">⏹ Stop</button>
       </div>
+      <div class="key-grid two">
+        <button class="key-btn" type="button" data-action="pc-key" data-key="left">−10 seconds</button>
+        <button class="key-btn" type="button" data-action="pc-key" data-key="right">+10 seconds</button>
+      </div>
+      <p class="sheet-note">The −10 / +10 buttons send the Left and Right arrow keys to the active app.</p>
       <div class="section-label">PC system volume</div>
       <div class="key-grid three">
         <button class="key-btn" type="button" data-action="pc-volume" data-direction="down">Vol −</button>
@@ -1147,15 +1270,17 @@ function openSheet(name, options = {}) {
       <p class="sheet-note">A wrong or unsupported command is ignored by the receiver. State comes back from the receiver's reply.</p>`;
   } else if (name === 'widgets') {
     heading = 'Widgets & design';
-    const w = state.config?.ui?.widgets || {};
+    const sheetTab = ['pc', 'tv', 'onkyo'].includes(options.tab) ? options.tab : widgetsSheetTab;
+    widgetsSheetTab = sheetTab;
     const design = state.config?.ui?.design || 'classic';
-    const order = widgetOrder();
+    const w = widgetsForTab(sheetTab);
+    const order = widgetOrder(sheetTab);
     const names = { status: 'Status strip', routines: 'Routines strip', media: 'Big media remote', onkyo: 'Onkyo remote' };
     const notes = {
       status: 'Shows if the PC, TV and receiver are ready. Tap to switch tab.',
-      routines: 'One-tap buttons for your routines on every tab.',
-      media: 'Big playback and PC volume controls on the Remote Mouse tab.',
-      onkyo: 'Receiver power, volume, mute, input and mode on every tab.'
+      routines: 'One-tap buttons for your routines.',
+      media: 'Playback, −10s / +10s, PC volume and seeks on the Remote Mouse tab.',
+      onkyo: 'Receiver power, volume, mute, input, mode and a D-pad (OK, Back, Home, Menu) on the Onkyo tab.'
     };
     html = `
       <div class="section-label">Design for all remotes</div>
@@ -1167,16 +1292,20 @@ function openSheet(name, options = {}) {
           </button>`).join('')}
       </div>
       <p class="sheet-note">The design changes the Remote Mouse, TV Remote and Onkyo Remote tabs together.</p>
-      <div class="section-label">Widgets · order and placement</div>
+      <div class="section-label">Widgets on each tab</div>
+      <div class="tab-pick-row">
+        ${['pc', 'tv', 'onkyo'].map((t) => `<button class="tab-pick${t === sheetTab ? ' is-active' : ''}" type="button" data-action="widgets-tab" data-tab="${t}">${TAB_NAMES[t]}</button>`).join('')}
+      </div>
+      <p class="sheet-note">${TAB_NAMES[sheetTab]} widgets. Each tab has its own switches and order.</p>
       ${order.map((id, i) => `
         <div class="widget-order-row">
-          <label class="inline-toggle"><span>${names[id]}<small>${notes[id]}</small></span><input class="switch" type="checkbox" data-widget="${id}"${w[id] !== false ? ' checked' : ''}></label>
+          <label class="inline-toggle"><span>${names[id]}<small>${notes[id]}</small></span><input class="switch" type="checkbox" data-widget="${id}"${w[id] ? ' checked' : ''}></label>
           <span class="order-btns">
             <button class="icon-btn tiny" type="button" data-action="widget-move" data-id="${id}" data-dir="up" aria-label="Move up"${i === 0 ? ' disabled' : ''}>↑</button>
             <button class="icon-btn tiny" type="button" data-action="widget-move" data-id="${id}" data-dir="down" aria-label="Move down"${i === order.length - 1 ? ' disabled' : ''}>↓</button>
           </span>
         </div>`).join('')}
-      <p class="sheet-note">You can also hold the ⋮⋮ handle on a widget and drag it up or down with your finger. The order is the same on every tab; the big media remote only shows on the Remote Mouse tab.</p>
+      <p class="sheet-note">Hold the ⋮⋮ handle or the widget header and drag it up or down with your finger. Each tab remembers its own order. The big media remote only shows on the Remote Mouse tab; the Onkyo remote only shows on the Onkyo tab.</p>
       <div class="btn-row">
         <button class="btn" type="button" data-action="open-sheet" data-sheet="routines"><svg class="icon tiny-icon"><use href="#i-star"/></svg>Routines & schedules</button>
       </div>
@@ -1222,7 +1351,7 @@ function openSheet(name, options = {}) {
   }
   if (name === 'widgets') {
     body.querySelectorAll('input[data-widget]').forEach((box) => {
-      box.addEventListener('change', () => updateWidgets({ [box.dataset.widget]: box.checked }));
+      box.addEventListener('change', () => updateWidgets(widgetsSheetTab, { [box.dataset.widget]: box.checked }));
     });
   }
   if (name === 'keyboard') {
@@ -1342,9 +1471,9 @@ function readRoutineForm() {
   return { ...routineDraft, name, schedule: { enabled, time, days: routineDraft.schedule?.days || [0, 1, 2, 3, 4, 5, 6] } };
 }
 
-async function updateWidgets(patch) {
+async function updateWidgets(tab, patch) {
   try {
-    await sendAction('config.save', { patch: { ui: { widgets: patch } } }, { quiet: true });
+    await sendAction('config.save', { patch: { ui: { widgetsByTab: { [tab]: patch } } } }, { quiet: true });
     haptic(5);
   } catch { /* toast handled */ }
 }
@@ -1701,6 +1830,12 @@ function renderBanners() {
       $('bridgeUpdateActions').innerHTML = actions;
     }
   }
+  const apkBanner = $('apkUpdateBanner');
+  if (apkBanner) {
+    const showApk = Boolean(apkUpdate?.version);
+    apkBanner.classList.toggle('hidden', !showApk);
+    if (showApk && $('apkUpdateText')) $('apkUpdateText').textContent = `Android update ${apkUpdate.version} is available`;
+  }
   updateBannersWrap();
   syncSettingsLive();
 }
@@ -1882,6 +2017,10 @@ function widgetMediaHtml() {
         <button class="media-btn play" type="button" data-action="pc-media" data-media="playpause" aria-label="Play or pause">⏯</button>
         <button class="media-btn side" type="button" data-action="pc-media" data-media="next" aria-label="Next">⏭</button>
       </div>
+      <div class="media-seek">
+        <button class="media-seek-btn" type="button" data-action="pc-key" data-key="left" aria-label="Back 10 seconds">−10s</button>
+        <button class="media-seek-btn" type="button" data-action="pc-key" data-key="right" aria-label="Forward 10 seconds">+10s</button>
+      </div>
       <div class="media-vol">
         <button class="media-vol-btn" type="button" data-action="pc-volume" data-direction="down" aria-label="Volume down">−</button>
         <button class="media-vol-btn accent" type="button" data-action="pc-volume" data-direction="mute">Mute</button>
@@ -1920,23 +2059,38 @@ function widgetOnkyoHtml() {
         <button class="onkyo-remote-btn" type="button" data-action="onkyo-mode-step" data-direction="down">‹ Mode</button>
         <button class="onkyo-remote-btn" type="button" data-action="onkyo-mode-step" data-direction="up">Mode ›</button>
       </div>
+      <div class="onkyo-keypad">
+        <div class="onkyo-dpad" aria-label="Receiver navigation">
+          <button class="onkyo-dpad-btn up" type="button" data-action="onkyo-key" data-key="up" aria-label="Up"><svg class="icon"><use href="#i-up"/></svg></button>
+          <button class="onkyo-dpad-btn left" type="button" data-action="onkyo-key" data-key="left" aria-label="Left"><svg class="icon"><use href="#i-left"/></svg></button>
+          <button class="onkyo-dpad-btn ok" type="button" data-action="onkyo-key" data-key="enter" aria-label="OK">OK</button>
+          <button class="onkyo-dpad-btn right" type="button" data-action="onkyo-key" data-key="right" aria-label="Right"><svg class="icon"><use href="#i-right"/></svg></button>
+          <button class="onkyo-dpad-btn down" type="button" data-action="onkyo-key" data-key="down" aria-label="Down"><svg class="icon"><use href="#i-down"/></svg></button>
+        </div>
+        <div class="onkyo-key-stack">
+          <button class="onkyo-remote-btn" type="button" data-action="onkyo-key" data-key="menu">Menu</button>
+          <button class="onkyo-remote-btn" type="button" data-action="onkyo-key" data-key="home">Home</button>
+          <button class="onkyo-remote-btn" type="button" data-action="onkyo-key" data-key="exit">Back</button>
+          <button class="onkyo-remote-btn" type="button" data-action="onkyo-key" data-key="quick">Quick</button>
+        </div>
+      </div>
     </div>`;
 }
 
 function renderWidgets() {
   if (widgetDrag) return;
-  const w = state.config?.ui?.widgets || {};
-  const order = widgetOrder();
   for (const tab of ['pc', 'tv', 'onkyo']) {
     const box = $(`widgets-${tab}`);
     if (!box) continue;
+    const w = widgetsForTab(tab);
+    const order = widgetOrder(tab);
     const parts = [];
     for (const id of order) {
-      if (w[id] === false) continue;
+      if (!w[id]) continue;
       if (id === 'status') parts.push(widgetStatusHtml());
       else if (id === 'routines') parts.push(widgetRoutinesHtml());
       else if (id === 'media') { if (tab === 'pc') parts.push(widgetMediaHtml()); }
-      else if (id === 'onkyo') parts.push(widgetOnkyoHtml());
+      else if (id === 'onkyo') { if (tab === 'onkyo') parts.push(widgetOnkyoHtml()); }
     }
     const html = parts.join('');
     if (box.dataset.sig !== html) {
@@ -1958,13 +2112,16 @@ function initWidgetDrag() {
   const main = $('main');
   if (!main) return;
   main.addEventListener('pointerdown', (event) => {
-    const grip = event.target.closest?.('.widget-grip');
-    if (!grip) return;
-    const card = grip.closest('.widget[data-widget-id]');
+    const target = event.target;
+    const grip = target.closest?.('.widget-grip');
+    const head = target.closest?.('.widget-head');
+    if (!grip && !head) return;
+    if (!grip && target.closest?.('button, a, input, label, select')) return;
+    const card = (grip || head).closest('.widget[data-widget-id]');
     if (!card) return;
     event.preventDefault();
     card.classList.add('dragging');
-    try { grip.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    try { card.setPointerCapture(event.pointerId); } catch { /* ignore */ }
     widgetDrag = { pointerId: event.pointerId, card, startOrder: [...card.parentElement.querySelectorAll('.widget[data-widget-id]')].map((c) => c.dataset.widgetId) };
     haptic(6);
   });
@@ -1986,6 +2143,10 @@ function initWidgetDrag() {
         break;
       }
     }
+    // Auto-scroll the page when the finger is near the top or bottom edge.
+    const bounds = main.getBoundingClientRect();
+    if (y < bounds.top + 64) main.scrollTop -= 14;
+    else if (y > bounds.bottom - 64) main.scrollTop += 14;
   });
   const end = (event) => {
     if (!widgetDrag || event.pointerId !== widgetDrag.pointerId) return;
@@ -1994,9 +2155,11 @@ function initWidgetDrag() {
     card.classList.remove('dragging');
     const next = [...card.parentElement.querySelectorAll('.widget[data-widget-id]')].map((c) => c.dataset.widgetId);
     if (next.join(',') === startOrder.join(',')) return;
-    const merged = mergeWidgetOrder(widgetOrder(), startOrder, next);
+    const tab = card.closest('.panel')?.id?.replace('panel-', '') || currentTab;
+    const merged = mergeWidgetOrder(widgetOrder(tab), startOrder, next);
+    const widgetOrderByTab = { ...(state.config?.ui?.widgetOrderByTab || {}), [tab]: merged };
     haptic(8);
-    sendAction('config.save', { patch: { ui: { widgetOrder: merged } } }, { quiet: true }).catch(() => {});
+    sendAction('config.save', { patch: { ui: { widgetOrderByTab } } }, { quiet: true }).catch(() => {});
   };
   main.addEventListener('pointerup', end);
   main.addEventListener('pointercancel', end);
@@ -2038,11 +2201,11 @@ function initTouchpad() {
   let g = null;
   const moveAcc = { x: 0, y: 0 };
   const scrollAcc = { x: 0, y: 0 };
-  let raf = 0;
+  let flushTimer = 0;
   let lastTapAt = 0;
 
   function flush() {
-    raf = 0;
+    flushTimer = 0;
     const mx = Math.trunc(moveAcc.x);
     const my = Math.trunc(moveAcc.y);
     if (mx || my) {
@@ -2050,7 +2213,7 @@ function initTouchpad() {
       moveAcc.y -= my;
       sendFire('pc.move', { dx: mx, dy: my });
     }
-    if (Math.abs(scrollAcc.y) >= 8 || Math.abs(scrollAcc.x) >= 8) {
+    if (Math.abs(scrollAcc.y) >= 4 || Math.abs(scrollAcc.x) >= 4) {
       const sx = Math.round(scrollAcc.x);
       const sy = Math.round(scrollAcc.y);
       scrollAcc.x -= sx;
@@ -2059,7 +2222,7 @@ function initTouchpad() {
     }
   }
   function scheduleFlush() {
-    if (!raf) raf = requestAnimationFrame(flush);
+    if (!flushTimer) flushTimer = setTimeout(flush, 3);
   }
   function centroid() {
     let x = 0; let y = 0;
@@ -2115,20 +2278,29 @@ function initTouchpad() {
     const prev = pointers.get(event.pointerId);
     if (!prev) return;
     event.preventDefault();
-    const cur = { x: event.clientX, y: event.clientY };
+    const coalesced = typeof event.getCoalescedEvents === 'function' ? event.getCoalescedEvents() : [];
+    const samples = coalesced.length ? coalesced : [event];
     if (pointers.size === 1) {
-      const dx = cur.x - prev.x;
-      const dy = cur.y - prev.y;
-      pointers.set(event.pointerId, cur);
-      if (g) {
+      let px = prev.x;
+      let py = prev.y;
+      const speed = 1.45 * (state.config?.ui?.pointerSpeed ?? 1);
+      for (const sample of samples) {
+        const cx = sample.clientX;
+        const cy = sample.clientY;
+        const dx = cx - px;
+        const dy = cy - py;
+        px = cx;
+        py = cy;
+        if (!g) continue;
         g.moved += Math.hypot(dx, dy);
-        const speed = 1.45 * (state.config?.ui?.pointerSpeed ?? 1);
         moveAcc.x += dx * speed;
         moveAcc.y += dy * speed;
-        scheduleFlush();
       }
+      pointers.set(event.pointerId, { x: px, y: py });
+      if (g) scheduleFlush();
       return;
     }
+    const cur = { x: event.clientX, y: event.clientY };
     const before = centroid();
     pointers.set(event.pointerId, cur);
     const after = centroid();
@@ -2148,6 +2320,8 @@ function initTouchpad() {
   function endPointer(event, cancelled) {
     if (!pointers.has(event.pointerId)) return;
     pointers.delete(event.pointerId);
+    if (pointers.size === 0 && flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }
+    if (pointers.size === 0) flush();
     if (pointers.size > 0) return;
     pad.classList.remove('scrolling');
     if (!g) return;
@@ -2540,6 +2714,11 @@ async function handleActionClick(target) {
   switch (action) {
     case 'tab': setTab(target.dataset.tab); break;
     case 'open-sheet': openSheet(target.dataset.sheet); break;
+    case 'open-widgets': openSheet('widgets', { tab: target.dataset.tab || currentTab }); break;
+    case 'widgets-tab':
+      widgetsSheetTab = ['pc', 'tv', 'onkyo'].includes(target.dataset.tab) ? target.dataset.tab : 'pc';
+      openSheet('widgets', { tab: widgetsSheetTab });
+      break;
     case 'close-sheet': closeSheet(); break;
     case 'reload-app': location.reload(); break;
     case 'reconnect':
@@ -2586,6 +2765,10 @@ async function handleActionClick(target) {
     case 'pc-volume':
       haptic(6);
       sendAction('pc.volume', { direction: target.dataset.direction }).catch(() => {});
+      break;
+    case 'pc-key':
+      haptic(6);
+      sendAction('pc.key', { keys: target.dataset.key }).catch(() => {});
       break;
     case 'pc-launch':
       sendAction('pc.launch', { preset: target.dataset.preset }).then(() => { haptic(7); toast('Opening on the PC…'); }).catch(() => {});
@@ -2688,6 +2871,11 @@ async function handleActionClick(target) {
     case 'onkyo-mode-step':
       sendAction('onkyo.modeStep', { direction: target.dataset.direction }).catch(() => {});
       break;
+    case 'onkyo-key':
+      if (!state.onkyo?.connected) { toast('The receiver is not connected.', true); break; }
+      haptic(6);
+      sendAction('onkyo.key', { key: target.dataset.key }).catch(() => {});
+      break;
     case 'onkyo-zone2-power':
       if (!state.onkyo?.connected) { toast('The receiver is not connected.', true); break; }
       sendAction('onkyo.zone2.power', { on: state.onkyo.zone2?.power !== true }).catch(() => {});
@@ -2738,13 +2926,15 @@ async function handleActionClick(target) {
     case 'widget-move': {
       const id = target.dataset.id;
       const dir = target.dataset.dir === 'up' ? -1 : 1;
-      const order = widgetOrder();
+      const tab = widgetsSheetTab;
+      const order = widgetOrder(tab);
       const i = order.indexOf(id);
       const j = i + dir;
       if (i < 0 || j < 0 || j >= order.length) break;
       [order[i], order[j]] = [order[j], order[i]];
-      sendAction('config.save', { patch: { ui: { widgetOrder: order } } }).then(() => {
-        if (openSheetName === 'widgets') openSheet('widgets');
+      const widgetOrderByTab = { ...(state.config?.ui?.widgetOrderByTab || {}), [tab]: order };
+      sendAction('config.save', { patch: { ui: { widgetOrderByTab } } }).then(() => {
+        if (openSheetName === 'widgets') openSheet('widgets', { tab });
         haptic(6);
       }).catch(() => {});
       break;
@@ -2888,7 +3078,9 @@ async function handleActionClick(target) {
 
     case 'update-check':
       sendAction('update.check', {}, { timeout: 15000 }).then(() => toast('Update check finished.')).catch(() => {});
+      if (apkUpdatePlugin()) checkAndroidUpdate({ silent: false });
       break;
+    case 'apk-update': await installAndroidUpdate(); break;
     case 'update-apply': {
       const yes = await confirmModal('Install bridge update?', `RoomDeck will pull version ${state.update?.latest || ''} and restart the bridge. The phone reconnects automatically if the bridge is launched from start.bat.`, 'Install & restart');
       if (!yes) break;
@@ -2960,6 +3152,8 @@ async function boot() {
     $('pairUpdate')?.classList.remove('hidden');
     $('bridgeUpdate')?.addEventListener('click', () => { updateAndroidApp(); });
     $('pairUpdate')?.addEventListener('click', () => { updateAndroidApp(); });
+    checkAndroidUpdate();
+    setInterval(() => checkAndroidUpdate(), 6 * 60 * 60 * 1000);
   }
   const wakeReconnect = () => {
     if (!DESKTOP_APP && !token) return;
@@ -2972,6 +3166,7 @@ async function boot() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     wakeReconnect();
+    if (apkUpdatePlugin() && Date.now() - lastApkCheck > 30 * 60 * 1000) checkAndroidUpdate();
     for (const id of ['bridgeUpdate', 'pairUpdate']) {
       const btn = $(id);
       if (btn && btn.textContent === 'Finish installing…') btn.textContent = 'Update app';

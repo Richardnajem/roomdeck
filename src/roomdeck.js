@@ -292,6 +292,13 @@ export class RoomDeck extends EventEmitter {
     const id = ++this.clientSeq;
     this.clients.set(ws, { id, ...meta, windowStart: this.now(), count: 0 });
     ws.send(JSON.stringify(this.snapshot()));
+    // A phone just connected: refresh the GitHub release check when it is stale.
+    if (this.updater && this.cfg.ui?.autoUpdate !== false) {
+      const checked = Date.parse(this.updater.snapshot().checkedAt || '');
+      if (!Number.isFinite(checked) || Date.now() - checked > 5 * 60 * 1000) {
+        this.updater.check();
+      }
+    }
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
       const text = Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data).toString('utf8');
@@ -501,6 +508,11 @@ export class RoomDeck extends EventEmitter {
 
       case 'onkyo.modeStep':
         this.onkyo.stepMode(p.direction === 'down' ? 'down' : 'up');
+        return {};
+
+      case 'onkyo.key':
+        if (typeof this.onkyo.key !== 'function') throw new Error('Receiver navigation is not available.');
+        this.onkyo.key(String(p.key || ''));
         return {};
 
       case 'onkyo.zone2.power':

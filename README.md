@@ -66,8 +66,9 @@ RoomDeck/
 
 ### Tab 1 — Remote Mouse (Acer Predator PC)
 
-- Touchpad gestures: swipe with one finger to move, tap to click, two fingers to scroll. On-screen **Left / Right / Middle** buttons send clicks. **Hold** holds the left button down for dragging (tap it again, or lift the finger, to release).
-- Sheets for **Keyboard** (typing, sticky Ctrl/Alt/Shift/Win, keys and shortcuts), **Media** (play/pause, PC volume, browser and slide shortcuts), **Apps** (open URLs, launch built-in apps, list and switch open windows) and **Power** (lock, sleep, monitor off, restart, shut down, cancel shutdown). Restart and shut down ask for confirmation first.
+- Touchpad gestures: swipe with one finger to move, tap to click, two fingers to scroll. Coalesced pointer samples and a 3 ms send interval keep fast swipes responsive; the touchpad sits above the widgets on this tab. On-screen **Left / Right / Middle** buttons send clicks. **Hold** holds the left button down for dragging (tap it again, or lift the finger, to release).
+- Sheets for **Keyboard** (typing, sticky Ctrl/Alt/Shift/Win, keys and shortcuts), **Media** (play/pause, −10s / +10s which send the Left/Right arrow keys, PC volume, browser and slide shortcuts), **Apps** (open URLs, launch built-in apps including Stremio, ArbBot and Harbor, list and switch open windows) and **Power** (lock, sleep, monitor off, restart, shut down, cancel shutdown). Restart and shut down ask for confirmation first.
+- **Widgets**: the top-bar widget button, or the widget button in each tab's header, opens the Widgets sheet on that tab. Each tab has its own switches and order for the status strip, routines strip, media remote (Remote Mouse only) and Onkyo remote (Onkyo tab only). Drag the ⋮⋮ handle or a widget header to move it, or use the ↑/↓ arrows in the sheet.
 - PC control uses the built-in PowerShell helper (`src/pc-agent.ps1`, Windows SendInput). The PC must be unlocked and RoomDeck running on its desktop for input to land.
 - If the **Remote Mouse** app is running, RoomDeck detects it and shows its version. It is not driven through Remote Mouse.
 - On non-Windows bridges the PC tab reports the helper as unavailable; the TV and Onkyo tabs still work.
@@ -85,13 +86,14 @@ RoomDeck/
 - Talks eISCP over TCP **60128**. Turn on **Network Standby** in the receiver setup so it can wake from the app. Close the official Onkyo Remote app if it refuses to share the connection (wait a minute, then reconnect).
 - Master volume, mute, power, 12 selectable inputs, listening modes (list + previous/next), **Zone 2** (power, volume, mute, inputs) and **Advanced · raw eISCP command** for any command such as `DIM01`, `MVL32` or `SLI10`.
 - State comes from the receiver's replies. The volume slider is shown as a 0–100% scale; the default maps to the TX-NR626's 0–80 raw scale. If your model uses 0–100 raw steps, change the volume scale in Settings.
+- The Onkyo remote widget on this tab also has a normal remote pad: Up/Down/Left/Right, OK, Back, Home, Menu and Quick (eISCP `OSD*` keys).
 
 ## OLED guard, logging and updates
 
 - **OLED guard**: the interface stays pure black (`#000`) by default. **Settings → OLED guard & touch** sets auto-dim (Never, 30 s, 1 min, 2 min, 5 min), dim strength (60/75/85% black), touchpad speed, keep-awake (screen wake lock) and haptics. The dim overlay shows a dim clock that shifts a few pixels each minute. Tap anywhere to wake.
 - **Activity log**: the pulse icon in the header opens the log. Errors show an unread badge and a toast on the phone. The bridge window also prints its log.
 - **Phone app updates**: the service worker loads the app shell network-first, so a new version arrives on the next reload. When a new worker takes control, a banner appears: **App update ready → Reload**. Reload happens automatically after 8 seconds idle if no sheet is open.
-- **Bridge updates**: the bridge checks the release feed at startup, every 6 hours, and on **Settings → Check for updates**. If the feed has a newer version and RoomDeck is a clean git checkout, **Install** pulls with `git pull --ff-only` and restarts; it also applies automatically after a short idle period when no phone is connected. `start.bat` restarts the bridge when it exits with code 75.
+- **Bridge updates**: the bridge checks the release feed at startup, every 30 minutes, when a phone connects after 5 minutes, and on **Settings → Check for updates**. If the feed has a newer version and RoomDeck is a clean git checkout, **Install** pulls with `git pull --ff-only` and restarts; it also applies automatically after a short idle period when no phone is connected. `start.bat` restarts the bridge when it exits with code 75. The Android app also checks GitHub for a newer APK when it opens, every 6 hours and when it returns to the screen, and shows an **Android update** banner with an Install button.
   The default feed is `https://api.github.com/repos/Richardnajem/roomdeck/releases/latest`. The public repository exists; publish releases tagged `vX.Y.Z` with `release.bat` or `gh release create`, or set a release feed URL in **Settings → Advanced** or `ROOMDECK_UPDATE_URL`. Bump `package.json` for each release. Without a git checkout, the bridge can still tell you that a release exists and open its page, but cannot install it.
 
 ## Security and network

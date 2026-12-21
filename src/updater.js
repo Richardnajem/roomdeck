@@ -52,7 +52,7 @@ export class Updater extends EventEmitter {
     rootDir = ROOT_DIR,
     logger = null,
     autoApply = true,
-    checkIntervalMs = 6 * 60 * 60 * 1000,
+    checkIntervalMs = 30 * 60 * 1000,
     fetchImpl = fetch,
     gitRunner = git
   } = {}) {

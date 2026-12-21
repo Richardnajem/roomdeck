@@ -34,6 +34,9 @@ export const PC_LAUNCHERS = {
   arbbot: {
     label: 'ArbBot', kind: 'exe', target: 'ArbBot.exe',
     candidates: ['%USERPROFILE%\\OneDrive\\Desktop\\AI\\ArbBot\\dist\\ArbBot.exe', '%USERPROFILE%\\Desktop\\ArbBot.exe']
+  },
+  harbor: {
+    label: 'Harbor', kind: 'exe', target: 'explorer.exe', args: ['shell:AppsFolder\\app.harbor']
   }
 };
 
@@ -290,7 +293,7 @@ export class PcController extends EventEmitter {
     if (!this.state.ready) throw new Error(this.state.lastError || 'PC helper is not ready yet.');
   }
 
-  /** Queue mouse movement and send it as one line every 12 ms, so fast swipes do not lag. */
+  /** Queue mouse movement and send it as one line every 6 ms, so fast swipes do not lag. */
   _queueFlush() {
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => {
@@ -305,7 +308,7 @@ export class PcController extends EventEmitter {
       this.scrollAcc.y -= sy;
       if ((mx || my) && this.child && this.state.ready) this._fire(`move ${mx} ${my}`);
       if ((sx || sy) && this.child && this.state.ready) this._fire(`scroll ${sx} ${sy}`);
-    }, 12);
+    }, 6);
     this.flushTimer.unref?.();
   }
 

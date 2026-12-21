@@ -123,6 +123,10 @@
       <span id="bridgeUpdateText"></span>
       <span class="banner-actions" id="bridgeUpdateActions"></span>
     </div>
+    <div id="apkUpdateBanner" class="banner accent hidden">
+      <span id="apkUpdateText"></span>
+      <span class="banner-actions"><button class="banner-btn" type="button" data-action="apk-update">Install</button></span>
+    </div>
     <div id="offlineBanner" class="banner warn hidden">
       <span>Bridge offline. Reconnecting…</span>
       <button class="banner-btn" type="button" data-action="reconnect">Retry</button>
@@ -137,13 +141,15 @@
           <p class="eyebrow">Tab 1 · Windows PC</p>
           <h1 id="pcTitle">Acer Predator <span>Helios Neo 16S AI</span></h1>
         </div>
-        <div class="chip" id="pcChip"><i class="dot"></i><span>Starting…</span></div>
+        <div class="head-actions">
+          <div class="chip" id="pcChip"><i class="dot"></i><span>Starting…</span></div>
+          <button class="icon-btn tab-widget-btn" type="button" data-action="open-widgets" data-tab="pc" aria-label="Widgets on the Remote Mouse tab"><svg class="icon"><use href="#i-widget"/></svg></button>
+        </div>
       </div>
       <div class="meta-line"><span id="pcMeta">Built-in PC helper</span><span id="pcRemoteMouse" class="meta-accent hidden"></span></div>
       <div id="pcNotice" class="notice hidden"></div>
 
       <div id="checklist" class="checklist hidden"></div>
-      <div id="widgets-pc" class="widgets"></div>
 
       <div id="touchpad" class="touchpad" aria-label="Touchpad. Swipe to move, tap to click, two fingers to scroll.">
         <div class="pad-top"><span class="pad-led"></span><span id="padModeLabel">Touchpad</span></div>
@@ -161,6 +167,8 @@
         <button class="btn pad-btn" type="button" id="dragBtn" data-action="pc-drag" aria-pressed="false">Hold</button>
         <button class="btn pad-btn" type="button" data-action="pc-click" data-button="middle">Middle</button>
       </div>
+
+      <div id="widgets-pc" class="widgets"></div>
 
       <div class="tool-grid">
         <button class="tool" type="button" data-action="open-sheet" data-sheet="keyboard">
@@ -185,7 +193,10 @@
           <p class="eyebrow">Tab 2 · Living room TV</p>
           <h1 id="tvTitle">Samsung UA85S9AR <span id="tvSubtitle">+ One Connect Box</span></h1>
         </div>
-        <div class="chip" id="tvChip"><i class="dot"></i><span>Not set</span></div>
+        <div class="head-actions">
+          <div class="chip" id="tvChip"><i class="dot"></i><span>Not set</span></div>
+          <button class="icon-btn tab-widget-btn" type="button" data-action="open-widgets" data-tab="tv" aria-label="Widgets on the TV Remote tab"><svg class="icon"><use href="#i-widget"/></svg></button>
+        </div>
       </div>
       <div class="meta-line">
         <span id="tvMeta">Remote not set up</span>
@@ -251,7 +262,10 @@
           <p class="eyebrow">Tab 3 · AV receiver</p>
           <h1 id="onkyoTitle">Onkyo TX-NR626</h1>
         </div>
-        <div class="chip" id="onkyoChip"><i class="dot"></i><span>Not set</span></div>
+        <div class="head-actions">
+          <div class="chip" id="onkyoChip"><i class="dot"></i><span>Not set</span></div>
+          <button class="icon-btn tab-widget-btn" type="button" data-action="open-widgets" data-tab="onkyo" aria-label="Widgets on the Onkyo Remote tab"><svg class="icon"><use href="#i-widget"/></svg></button>
+        </div>
       </div>
       <div id="onkyoNotice" class="notice hidden"></div>
       <div id="widgets-onkyo" class="widgets"></div>

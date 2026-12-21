@@ -304,12 +304,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             'move' {
                 $xy = $arg -split ' '
                 [RoomDeckInput]::Move([int]$xy[0], [int]$xy[1])
-                Write-Output "$id`tOK"
             }
             'scroll' {
                 $xy = $arg -split ' '
                 [RoomDeckInput]::Scroll([int]$xy[0], [int]$xy[1])
-                Write-Output "$id`tOK"
             }
             'button' {
                 $ba = $arg -split ' ', 2

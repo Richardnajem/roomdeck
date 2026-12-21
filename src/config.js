@@ -20,6 +20,18 @@ export function readVersion() {
 
 export const DESIGNS = ['classic', 'art', 'neon', 'big', 'glass', 'ember', 'ocean', 'mono'];
 export const WIDGET_IDS = ['status', 'routines', 'media', 'onkyo'];
+export const TAB_IDS = ['pc', 'tv', 'onkyo'];
+/** Which tabs can show each widget. The media remote is PC-only and the Onkyo remote is Onkyo-only. */
+export const WIDGET_TABS = {
+  status: ['pc', 'tv', 'onkyo'],
+  routines: ['pc', 'tv', 'onkyo'],
+  media: ['pc'],
+  onkyo: ['onkyo']
+};
+
+export function widgetAllowedOnTab(id, tab) {
+  return Array.isArray(WIDGET_TABS[id]) && WIDGET_TABS[id].includes(tab);
+}
 
 export function cleanWidgetOrder(value) {
   const list = Array.isArray(value) ? value.map(String) : [];
@@ -27,6 +39,48 @@ export function cleanWidgetOrder(value) {
   for (const id of list) if (WIDGET_IDS.includes(id) && !out.includes(id)) out.push(id);
   for (const id of WIDGET_IDS) if (!out.includes(id)) out.push(id);
   return out;
+}
+
+/** Clean the widget order for every tab (only the widgets that tab can show). */
+export function cleanWidgetOrderByTab(value) {
+  const input = value && typeof value === 'object' ? value : {};
+  const out = {};
+  for (const tab of TAB_IDS) {
+    const allowed = WIDGET_IDS.filter((id) => widgetAllowedOnTab(id, tab));
+    const list = Array.isArray(input[tab]) ? input[tab].map(String) : [];
+    const clean = [];
+    for (const id of list) if (allowed.includes(id) && !clean.includes(id)) clean.push(id);
+    for (const id of allowed) if (!clean.includes(id)) clean.push(id);
+    out[tab] = clean;
+  }
+  return out;
+}
+
+/** Clean the per-tab widget switches. Missing values fall back to the older global widgets map. */
+export function cleanWidgetsByTab(value, fallback = {}) {
+  const input = value && typeof value === 'object' ? value : {};
+  const base = fallback && typeof fallback === 'object' ? fallback : {};
+  const out = {};
+  for (const tab of TAB_IDS) {
+    out[tab] = {};
+    const tabInput = input[tab] && typeof input[tab] === 'object' ? input[tab] : {};
+    for (const id of WIDGET_IDS) {
+      if (!widgetAllowedOnTab(id, tab)) { out[tab][id] = false; continue; }
+      if (id in tabInput) out[tab][id] = Boolean(tabInput[id]);
+      else out[tab][id] = base[id] !== false;
+    }
+  }
+  return out;
+}
+
+function defaultWidgetsByTab(widgets) {
+  return cleanWidgetsByTab({}, widgets);
+}
+
+function defaultWidgetOrderByTab(order) {
+  const byTab = {};
+  for (const tab of TAB_IDS) byTab[tab] = order.filter((id) => widgetAllowedOnTab(id, tab));
+  return cleanWidgetOrderByTab(byTab);
 }
 
 function cleanApps(value) {
@@ -91,7 +145,17 @@ export function defaultConfig() {
       autoReconnect: true,
       design: 'classic',
       widgets: { status: true, routines: true, media: true, onkyo: true },
+      widgetsByTab: {
+        pc: { status: true, routines: true, media: true, onkyo: false },
+        tv: { status: true, routines: true, media: false, onkyo: false },
+        onkyo: { status: true, routines: true, media: false, onkyo: true }
+      },
       widgetOrder: ['status', 'routines', 'media', 'onkyo'],
+      widgetOrderByTab: {
+        pc: ['status', 'routines', 'media'],
+        tv: ['status', 'routines'],
+        onkyo: ['status', 'routines', 'onkyo']
+      },
       longPress: 'drag',
       checklistDone: false
     },
@@ -113,9 +177,13 @@ function mergeConfig(raw) {
   const update = input.update && typeof input.update === 'object' ? input.update : {};
   const uiMerged = { ...base.ui, ...ui };
   uiMerged.widgets = { ...base.ui.widgets, ...(ui.widgets && typeof ui.widgets === 'object' ? ui.widgets : {}) };
+  uiMerged.widgetsByTab = cleanWidgetsByTab(ui.widgetsByTab, uiMerged.widgets);
   if (!DESIGNS.includes(uiMerged.design)) uiMerged.design = 'classic';
   if (!['drag', 'right'].includes(uiMerged.longPress)) uiMerged.longPress = 'drag';
   uiMerged.widgetOrder = cleanWidgetOrder(uiMerged.widgetOrder);
+  uiMerged.widgetOrderByTab = ui.widgetOrderByTab
+    ? cleanWidgetOrderByTab(ui.widgetOrderByTab)
+    : defaultWidgetOrderByTab(uiMerged.widgetOrder);
   let routines = [];
   try { routines = cleanRoutines(Array.isArray(input.routines) ? input.routines : []); } catch { routines = []; }
   return {
@@ -180,7 +248,12 @@ export function publicConfig(cfg) {
       onkyo: { ...cfg.devices.onkyo },
       pc: { ...cfg.devices.pc }
     },
-    ui: { ...cfg.ui, widgets: { ...cfg.ui.widgets } },
+    ui: {
+      ...cfg.ui,
+      widgets: { ...cfg.ui.widgets },
+      widgetsByTab: structuredClone(cfg.ui.widgetsByTab || defaultWidgetsByTab(cfg.ui.widgets)),
+      widgetOrderByTab: structuredClone(cfg.ui.widgetOrderByTab || defaultWidgetOrderByTab(cfg.ui.widgetOrder))
+    },
     update: { feedUrl: cfg.update?.feedUrl || '' },
     routines: structuredClone(cfg.routines || []),
     pairedAt: cfg.pairedAt || null
@@ -190,7 +263,7 @@ export function publicConfig(cfg) {
 const ROUTINE_ACTIONS = new Set([
   'pc.media', 'pc.volume', 'pc.key', 'pc.launch', 'pc.power',
   'tv.key', 'tv.wake', 'tv.app',
-  'onkyo.power', 'onkyo.volume', 'onkyo.volumeStep', 'onkyo.mute', 'onkyo.input', 'onkyo.mode', 'onkyo.modeStep',
+  'onkyo.power', 'onkyo.volume', 'onkyo.volumeStep', 'onkyo.mute', 'onkyo.input', 'onkyo.mode', 'onkyo.modeStep', 'onkyo.key',
   'onkyo.zone2.power', 'onkyo.zone2.volume', 'onkyo.zone2.mute', 'onkyo.zone2.input'
 ]);
 
@@ -337,9 +410,26 @@ export function applyConfigPatch(cfg, patch) {
     if ('design' in ui) next.ui.design = pickEnum(ui.design, DESIGNS, 'Design');
     if ('longPress' in ui) next.ui.longPress = pickEnum(ui.longPress, ['drag', 'right'], 'Long press action');
     if ('widgetOrder' in ui) next.ui.widgetOrder = cleanWidgetOrder(ui.widgetOrder);
+    if ('widgetOrderByTab' in ui) next.ui.widgetOrderByTab = cleanWidgetOrderByTab(ui.widgetOrderByTab);
+    if (!next.ui.widgetsByTab) next.ui.widgetsByTab = defaultWidgetsByTab(next.ui.widgets);
+    if (!next.ui.widgetOrderByTab) next.ui.widgetOrderByTab = defaultWidgetOrderByTab(next.ui.widgetOrder);
     if (ui.widgets && typeof ui.widgets === 'object') {
       for (const key of WIDGET_IDS) {
-        if (key in ui.widgets) next.ui.widgets[key] = Boolean(ui.widgets[key]);
+        if (!(key in ui.widgets)) continue;
+        const value = Boolean(ui.widgets[key]);
+        next.ui.widgets[key] = value;
+        for (const tab of TAB_IDS) {
+          if (widgetAllowedOnTab(key, tab)) next.ui.widgetsByTab[tab][key] = value;
+        }
+      }
+    }
+    if (ui.widgetsByTab && typeof ui.widgetsByTab === 'object') {
+      for (const tab of TAB_IDS) {
+        const src = ui.widgetsByTab[tab];
+        if (!src || typeof src !== 'object') continue;
+        for (const key of WIDGET_IDS) {
+          if (key in src && widgetAllowedOnTab(key, tab)) next.ui.widgetsByTab[tab][key] = Boolean(src[key]);
+        }
       }
     }
     if ('pointerSpeed' in ui) {
