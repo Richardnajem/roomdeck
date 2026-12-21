@@ -48,7 +48,7 @@ if errorlevel 1 goto :fail
 
 if "%CHECK%"=="1" (
   echo [check] scripts present: verify, cap:android, build:exe
-  echo [check] outputs: RoomDeck-^<version^>-debug.apk, release\RoomDeck-^<version^>-x64.exe, release\RoomDeck-Portable-^<version^>.exe
+  echo [check] outputs: RoomDeck-^<version^>.apk, release\RoomDeck-^<version^>-x64.exe, release\RoomDeck-Portable-^<version^>.exe
   echo [check] nothing was bumped, built, committed or pushed.
   goto :built
 )
@@ -68,8 +68,8 @@ echo.
 echo [2/6] Android APK
 call npm run cap:android
 if errorlevel 1 goto :fail
-if not exist "RoomDeck-%VER%-debug.apk" (
-  echo [x] RoomDeck-%VER%-debug.apk is missing.
+if not exist "RoomDeck-%VER%.apk" (
+  echo [x] RoomDeck-%VER%.apk is missing.
   goto :fail
 )
 
@@ -108,8 +108,8 @@ if "%PUBLISH%"=="0" goto :built
 
 echo.
 echo [5/6] GitHub release v%VER% (APK + both EXEs attached)
-if not exist "RoomDeck-%VER%-debug.apk" (
-  echo [x] RoomDeck-%VER%-debug.apk is missing - the release would go up without it.
+if not exist "RoomDeck-%VER%.apk" (
+  echo [x] RoomDeck-%VER%.apk is missing - the release would go up without it.
   goto :fail
 )
 if not exist "release\RoomDeck-%VER%-x64.exe" (
@@ -120,9 +120,9 @@ if not exist "release\RoomDeck-Portable-%VER%.exe" (
   echo [x] release\RoomDeck-Portable-%VER%.exe is missing - the release would go up without it.
   goto :fail
 )
-gh release view "v%VER%" >nul 2>nul || gh release create "v%VER%" --target %BRANCH% --title "%NAME% %VER%" --notes "%NAME% %VER%. Android: RoomDeck-%VER%-debug.apk. Windows: RoomDeck-%VER%-x64.exe (installer) or RoomDeck-Portable-%VER%.exe."
+gh release view "v%VER%" >nul 2>nul || gh release create "v%VER%" --target %BRANCH% --title "%NAME% %VER%" --notes "%NAME% %VER%. Android: RoomDeck-%VER%.apk. Windows: RoomDeck-%VER%-x64.exe (installer) or RoomDeck-Portable-%VER%.exe."
 if errorlevel 1 goto :fail
-gh release upload "v%VER%" "RoomDeck-%VER%-debug.apk" "release\RoomDeck-%VER%-x64.exe" "release\RoomDeck-Portable-%VER%.exe" --clobber
+gh release upload "v%VER%" "RoomDeck-%VER%.apk" "release\RoomDeck-%VER%-x64.exe" "release\RoomDeck-Portable-%VER%.exe" --clobber
 if errorlevel 1 goto :fail
 echo      release: https://github.com/Richardnajem/roomdeck/releases/tag/v%VER%
 

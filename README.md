@@ -114,12 +114,12 @@ RoomDeck/
 
 ## Install the Android APK
 
-1. Download `RoomDeck-<version>-debug.apk` from the latest GitHub release of `Richardnajem/roomdeck` (or use the copy in the `RoomDeck` folder).
-2. Copy it to the phone (or open the release page on the phone) and tap the file.
-3. Allow "Install unknown apps" for your file manager or browser if Android asks, then tap **Install**.
+1. Download `RoomDeck-<version>.apk` from the latest GitHub release of `Richardnajem/roomdeck` (or use the copy in the `RoomDeck` folder).
+2. Copy it to the phone (or open the release page on the phone) and tap the file. If an older debug-signed RoomDeck is installed, uninstall it once first: Android will not replace it with a different signing key.
+3. Allow "Install unknown apps" for your file manager or browser if Android asks, then tap **Install**. If Google Play Protect says "unknown developer", that is normal for an app not from the Play Store: tap **More details → Install anyway**. Google adds that warning to every app installed outside the Play Store; only a Play Store listing removes it completely.
 4. The APK is the phone app. It needs the bridge running on the PC (`start.bat` or the desktop app). The APK finds the PC bridge by itself on the local Wi-Fi and reconnects to it on every launch. On first use, install the RoomDeck CA certificate from the setup address in the PC's **Phone setup** panel, then type the 6-digit pairing code once. After that the app opens straight into the remote.
 
-The APK is signed with the debug key, which is normal for a private home app and installs directly on the S24 Ultra. A future release APK upgrades over it only if it is signed with the same key.
+The APK is a release build signed with the RoomDeck release key (`CN=Richard Najem, OU=RoomDeck`, RSA 2048). The key files stay on this PC only: `android/roomdeck-release.keystore` and `android/keystore.properties` are git-ignored. Keep a backup of them: every future APK must use the same key to upgrade in place, otherwise Android asks to uninstall the old app first.
 
 ## Tests and checks
 
