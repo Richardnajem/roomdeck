@@ -6,6 +6,7 @@ const PHONE_W = 412;
 const PHONE_H = 915;
 const DESKTOP_W = 1320;
 const DESKTOP_H = 860;
+const MODE_KEY = 'roomdeck.shell.mode';
 
 const stage = document.getElementById('stage');
 const phoneWrap = document.getElementById('phoneWrap');
@@ -20,7 +21,7 @@ address.textContent = bridgeUrl.replace(/^https:\/\//, '');
 phoneFrame.src = `${bridgeUrl}/?desktop=1`;
 desktopFrame.src = `${bridgeUrl}/?desktop=1`;
 
-let mode = 'both';
+let mode = ['phone', 'desktop', 'both'].includes(localStorage.getItem(MODE_KEY)) ? localStorage.getItem(MODE_KEY) : 'both';
 
 function place(wrap, screen, frame, logicalW, logicalH, scale, x, y) {
   wrap.style.left = `${x}px`;
@@ -79,13 +80,91 @@ function layout() {
   place(desktopWrap, desktopScreen, desktopFrame, DESKTOP_W, DESKTOP_H, deskScale, deskX, deskY);
 }
 
+function setMode(next) {
+  mode = next;
+  try { localStorage.setItem(MODE_KEY, mode); } catch { /* ignore */ }
+  document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  layout();
+}
+
 document.querySelectorAll('.mode-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    mode = btn.dataset.mode;
-    document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
-    layout();
-  });
+  btn.addEventListener('click', () => setMode(btn.dataset.mode));
+});
+
+/* ------------------------------ phone setup dialog ------------------------------ */
+
+const pairModal = document.getElementById('pairModal');
+const pairStatus = document.getElementById('pairStatus');
+let lastInfo = null;
+
+function setStatus(text, isError = false) {
+  pairStatus.textContent = text || '';
+  pairStatus.classList.toggle('error', Boolean(isError));
+}
+
+function renderInfo(info) {
+  lastInfo = info;
+  document.getElementById('setupUrl').textContent = info.setupUrl;
+  document.getElementById('appUrl').textContent = info.appUrl;
+  document.getElementById('pairCodeValue').textContent = info.pairCode || '••••••';
+  document.getElementById('otherUrls').textContent = info.otherApps?.length
+    ? info.otherApps.join(', ')
+    : 'none';
+  const qrSetup = document.getElementById('qrSetup');
+  const qrApp = document.getElementById('qrApp');
+  if (info.qrSetup) qrSetup.src = info.qrSetup; else qrSetup.removeAttribute('src');
+  if (info.qrApp) qrApp.src = info.qrApp; else qrApp.removeAttribute('src');
+}
+
+async function refreshInfo() {
+  if (!window.roomdeckInfo) { setStatus('Phone setup is only available in the desktop app.', true); return; }
+  try {
+    renderInfo(await window.roomdeckInfo.get());
+  } catch (err) {
+    setStatus(err?.message || 'Could not read the bridge details.', true);
+  }
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    setStatus(`${label} copied.`);
+  } catch {
+    setStatus(`Could not copy. Select the address and copy it by hand.`, true);
+  }
+}
+
+document.getElementById('pairBtn').addEventListener('click', async () => {
+  setStatus('');
+  pairModal.classList.remove('hidden');
+  await refreshInfo();
+});
+document.getElementById('pairClose').addEventListener('click', () => pairModal.classList.add('hidden'));
+pairModal.addEventListener('click', (event) => {
+  if (event.target === pairModal) pairModal.classList.add('hidden');
+});
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') pairModal.classList.add('hidden');
+});
+document.getElementById('copySetup').addEventListener('click', () => {
+  if (lastInfo) copyText(lastInfo.setupUrl, 'Setup address');
+});
+document.getElementById('copyApp').addEventListener('click', () => {
+  if (lastInfo) copyText(lastInfo.appUrl, 'App address');
+});
+document.getElementById('newCode').addEventListener('click', async () => {
+  if (!window.roomdeckInfo) return;
+  const ok = window.confirm('Create a new pairing code? A phone paired before will be disconnected.');
+  if (!ok) return;
+  setStatus('Creating a new code…');
+  try {
+    renderInfo(await window.roomdeckInfo.newCode());
+    setStatus('New pairing code ready. Pair the phone again with this code.');
+  } catch (err) {
+    setStatus(err?.message || 'Could not create a new code.', true);
+  }
 });
 
 window.addEventListener('resize', layout);
+document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
 layout();

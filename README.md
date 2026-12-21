@@ -59,10 +59,8 @@ RoomDeck/
 4. **Pair once.** Type the 6-digit code from the bridge window. The pairing token stays on the phone. To pair a different phone, or reset a lost phone, stop the bridge and run `npm run new-code` (or `node src/server.js --new-code`), then start the bridge again. The old phone is disconnected.
 
 5. **Add the TV and receiver.** Open **Settings** in the app:
-   - **TV IP address**: the IP of the One Connect Box on your network. Keep remote type **Auto-detect** (the UA85S9AR is detected as legacy) or select **Legacy**. Optionally add the TV MAC address for Wake-on-LAN.
-   - **Onkyo receiver IP address**: the receiver's IP. eISCP port stays `60128`. Volume scale: **0–80** is the TX-NR626 default.
-   - Tap **Find devices** to scan the local network for open TV/receiver ports, then **Use** on a result to fill the fields.
-   - Tap **Save & reconnect**. The bridge reconnects and the status chips change to **On** / **Ready**.
+   - **TV IP address** and **Onkyo receiver IP address**: you can leave them empty. When the bridge starts, it searches the local network and fills the first TV and receiver it finds, saves them, and connects. The phone then shows them without any typing.
+   - You can still set them by hand, tap **Find devices** to scan and **Use** a result, or use **Save & reconnect**. Volume scale: **0–80** is the TX-NR626 default.
 
 ## Device notes
 
@@ -119,15 +117,15 @@ RoomDeck/
 1. Download `RoomDeck-<version>-debug.apk` from the latest GitHub release of `Richardnajem/roomdeck` (or use the copy in the `RoomDeck` folder).
 2. Copy it to the phone (or open the release page on the phone) and tap the file.
 3. Allow "Install unknown apps" for your file manager or browser if Android asks, then tap **Install**.
-4. The APK is the phone app. It needs the bridge running on the PC (`start.bat`). On first open, type the bridge address shown in the bridge window (for example `https://192.168.1.59:8443`), install the RoomDeck CA certificate from the setup address over HTTP first, then type the 6-digit pairing code.
+4. The APK is the phone app. It needs the bridge running on the PC (`start.bat` or the desktop app). The APK finds the PC bridge by itself on the local Wi-Fi and reconnects to it on every launch. On first use, install the RoomDeck CA certificate from the setup address in the PC's **Phone setup** panel, then type the 6-digit pairing code once. After that the app opens straight into the remote.
 
 The APK is signed with the debug key, which is normal for a private home app and installs directly on the S24 Ultra. A future release APK upgrades over it only if it is signed with the same key.
 
 ## Tests and checks
 
 ```
-npm test            # 18 node:test tests: protocol framing, config/auth, updater,
-                    # and end-to-end mock TV + mock Onkyo + mock PC through the real bridge
+npm test            # 19 node:test tests: protocol framing, config/auth, updater, UDP discovery,
+                    # auto device discovery, and end-to-end mock TV + mock Onkyo + mock PC through the real bridge
 npm run new-code    # new pairing code, disconnect paired phones
 npm run cap:android # rebuild RoomDeck-<version>-debug.apk
 release.bat         # bump -> verify -> APK + EXEs -> commit/push -> GitHub release
@@ -139,7 +137,8 @@ The tests use mock devices and temporary folders. They do not touch your real PC
 
 Desktop app window:
 
-- `npm run electron` (or the installed RoomDeck EXE) opens a window with three views of the same remote: **Phone** (412 × 915 layout), **Desktop** (full sidebar layout) and **Both** (side by side). Use the buttons at the top to switch. Both views talk to the same local bridge.
+- `npm run electron` (or the installed RoomDeck EXE) opens a window with three views of the same remote: **Phone** (412 × 915 layout), **Desktop** (full sidebar layout) and **Both** (side by side). Use the buttons at the top to switch; the window remembers the last view. Both views talk to the same local bridge.
+- **Phone setup** (button in the top-right) opens a panel with the live pairing code, the LAN setup and app addresses, a QR code for each address, copy buttons, and **New code & disconnects old phone** (creates a new pairing code and drops an old paired phone, same as `npm run new-code`). It shows the same details as the bridge window, so you no longer need `start.bat` to pair a phone.
 
 Checked during the build:
 

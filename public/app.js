@@ -71,7 +71,36 @@ function normalizeBridgeUrl(raw) {
   if (parsed.protocol !== 'https:') throw new Error('The bridge address must start with https://');
   if (parsed.pathname && parsed.pathname !== '/') throw new Error('Use only the bridge address, without a path.');
   const port = parsed.port || '8443';
-  return `https://${parsed.hostname.includes(':') ? `[${parsed.hostname}]` : parsed.hostname}:${port}`;
+  const host = parsed.hostname;
+  if (NATIVE_APP && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
+    throw new Error('That is this phone itself. Tap "Search for my PC" to find your PC on Wi-Fi.');
+  }
+  return `https://${host.includes(':') ? `[${host}]` : host}:${port}`;
+}
+
+function bridgePlugin() {
+  return NATIVE_APP && window.Capacitor?.Plugins?.BridgeDiscovery ? window.Capacitor.Plugins.BridgeDiscovery : null;
+}
+
+async function probeBridge(base) {
+  try {
+    const res = await fetch(`${base}/api/session`, { cache: 'no-store' });
+    return res.status === 200 || res.status === 401;
+  } catch { return false; }
+}
+
+/** Ask the APK's native helper to find the PC bridge on the local network. */
+async function discoverBridge() {
+  const plugin = bridgePlugin();
+  if (!plugin) return '';
+  try {
+    const result = await plugin.discover();
+    const url = String(result?.url || '').trim();
+    if (!url) return '';
+    const base = normalizeBridgeUrl(url);
+    if (!(await probeBridge(base))) return '';
+    return base;
+  } catch { return ''; }
 }
 
 let state = blankState();
@@ -235,6 +264,16 @@ function connectWS() {
       }
       if (!token) return;
     }
+    if (NATIVE_APP && retries >= 1) {
+      const found = await discoverBridge();
+      if (found && found !== bridgeBase) {
+        bridgeBase = found;
+        try { localStorage.setItem(BRIDGE_KEY, found); } catch { /* ignore */ }
+        retries = 0;
+        connectWS();
+        return;
+      }
+    }
     retries += 1;
     const wait = Math.min(8000, Math.round(900 * 1.7 ** Math.min(retries, 6)));
     reconnectTimer = setTimeout(connectWS, wait);
@@ -358,8 +397,30 @@ function showBridge(message = '') {
     err.classList.toggle('hidden', !message);
   }
   if ($('bridgeUrl')) {
-    $('bridgeUrl').value = bridgeBase || '';
+    const usable = bridgeBase && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(bridgeBase);
+    $('bridgeUrl').value = usable ? bridgeBase : '';
     setTimeout(() => $('bridgeUrl')?.focus(), 80);
+  }
+}
+
+async function searchBridgeAgain() {
+  const button = $('bridgeSearch');
+  const err = $('bridgeError');
+  if (!bridgePlugin()) {
+    if (err) { err.textContent = 'This APK does not have automatic search. Type the address shown in the Phone setup panel on the PC.'; err.classList.remove('hidden'); }
+    return;
+  }
+  if (button) { button.disabled = true; button.textContent = 'Searching…'; }
+  if (err) { err.textContent = 'Looking for your PC on this Wi-Fi…'; err.classList.remove('hidden'); }
+  const found = await discoverBridge();
+  if (button) { button.disabled = false; button.textContent = 'Search for my PC'; }
+  if (found) {
+    bridgeBase = found;
+    try { localStorage.setItem(BRIDGE_KEY, found); } catch { /* ignore */ }
+    $('bridgeScreen')?.classList.add('hidden');
+    await bootAfterBridge();
+  } else if (err) {
+    err.textContent = 'No PC found on this Wi-Fi yet. Start RoomDeck on the PC and make sure both are on the same Wi-Fi, then tap Search for my PC.';
   }
 }
 
@@ -403,8 +464,21 @@ async function submitBridge(event) {
 
 async function bootAfterBridge() {
   if (DESKTOP_APP) { showApp(); connectWS(); return; }
-  if (NATIVE_APP && !bridgeBase) { showBridge(); return; }
-  if (NATIVE_APP) { showApp(); connectWS(); return; }
+  if (NATIVE_APP) {
+    if (bridgeBase && await probeBridge(bridgeBase)) { showApp(); connectWS(); return; }
+    showBoot();
+    const bootText = $('boot')?.querySelector('span');
+    if (bootText) bootText.textContent = 'Looking for your PC on Wi-Fi…';
+    const found = await discoverBridge();
+    if (found) {
+      bridgeBase = found;
+      try { localStorage.setItem(BRIDGE_KEY, found); } catch { /* ignore */ }
+      showApp(); connectWS();
+      return;
+    }
+    showBridge('No PC found on this Wi-Fi yet. Start RoomDeck on the PC, check that both are on the same Wi-Fi, then tap Search for my PC.');
+    return;
+  }
   if (!token) { showPair(); return; }
   const status = await sessionStatus();
   if (status === 'invalid') {
@@ -1849,6 +1923,7 @@ async function handleActionClick(target) {
       clearToken();
       closeSheet();
       showBridge();
+      if (bridgePlugin()) searchBridgeAgain();
       break;
 
     case 'update-check':
@@ -1912,6 +1987,7 @@ async function boot() {
   });
   $('pairForm')?.addEventListener('submit', submitPair);
   $('bridgeForm')?.addEventListener('submit', submitBridge);
+  $('bridgeSearch')?.addEventListener('click', () => { searchBridgeAgain(); });
   $('pairCode')?.addEventListener('input', () => {
     const input = $('pairCode');
     input.value = input.value.replace(/\D/g, '').slice(0, 6);

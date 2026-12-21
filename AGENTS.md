@@ -2,7 +2,7 @@
 
 Installable OLED-safe PWA remote for a Galaxy S24 Ultra. The bridge runs on the Windows PC (Node.js, ESM, no build step) and serves the phone interface over local HTTPS. Three tabs: **Remote Mouse** (Acer Predator PC), **TV Remote** (Samsung UA85S9AR, 2013 legacy protocol), **Onkyo Remote** (Onkyo TX-NR626, eISCP).
 
-Read this before editing. Verify with `npm test` (17 tests: unit + bridge integration against mock TV/Onkyo/PC over real WebSocket).
+Read this before editing. Verify with `npm test` (19 tests: unit + bridge integration against mock TV/Onkyo/PC over real WebSocket, plus UDP discovery and auto device discovery).
 
 ## Run
 
@@ -30,7 +30,7 @@ Default ports: HTTPS PWA `8443`, HTTP certificate setup page `8080`. If either d
 | LAN port scan (TV 55000/8001/8002, Onkyo 60128) | `src/discovery.js` |
 | Release feed + git self-update + restart handoff | `src/updater.js` |
 | Bridge window output, QR codes, exit code 75 restart | `src/server.js` + `start.bat` |
-| Desktop app window (starts the bridge, shows phone + desktop GUI in iframes with a Phone / Desktop / Both switch) | `electron/main.mjs` + `electron/shell.html` + `electron/shell.css` + `electron/shell.js` |
+| Desktop app window (starts the bridge, shows phone + desktop GUI in iframes with a Phone / Desktop / Both switch, Phone setup panel with QR codes, pairing code and New code) | `electron/main.mjs` + `electron/preload.cjs` + `electron/shell.html` + `electron/shell.css` + `electron/shell.js` |
 | Phone UI markup | `public/index.html` |
 | Phone UI styling (pure black OLED theme) | `public/styles.css` |
 | Phone UI logic (websocket, touchpad, sheets, sliders, settings, dim, SW) | `public/app.js` |
@@ -44,6 +44,8 @@ Default ports: HTTPS PWA `8443`, HTTP certificate setup page `8080`. If either d
 - **Samsung legacy (UA85S9AR, 2013)**: TCP 55000. Handshake payload: `0x64,0x00 + lenLE(b64(desc)) + lenLE(b64(id)) + lenLE(b64(name))`; key payload `00 00 00 + lenLE(b64(KEY_*))`. Granted `64 00 01 00`; denied `64 00 00 00`; accepted `00 00 00 00`; waiting starts `0x0a`; cancelled `0x65`. Legacy key names: home `KEY_CONTENTS`, power `KEY_POWEROFF`. No typed text and no direct app launch.
 - **Samsung Tizen (optional)**: WSS 8002 (or WS 8001) `/api/v2/channels/samsung.remote.control?name=<b64>&token=...`. Key message `ms.remote.control` → `SendRemoteKey`; text uses `custom.remote.textReceived` + `SendInputString` (base64) + `SendInputEnd`; apps use `ed.apps.launch`. Token saved through `TokenStore`.
 - **Onkyo eISCP**: TCP 60128. Packet = 16-byte header (`ISCP`, BE32 16, BE32 data length, version 1, 3 zero bytes) + `!1<CMD>\r`. Parser strips `!1` and trailing `\x1a\r\n`. Volume 0–100% ↔ raw hex 0–80 by default (`MVL28` = 50%), configurable 0–100. Inputs: BD/DVD `10`, CBL/SAT `01`, GAME `02`, PC `05`, AUX `03`, TV/CD `23`, PHONO `22`, NET `27`, USB `29`, BLUETOOTH `2E`, FM `24`, AM `25`. Power `PWR00/01`, input `SLIxx`, mode `LMDxx`/`LMDUP`/`LMDDOWN`, Zone 2 `ZPW/ZVL/ZMT/ZSL`, queries end in `QSTN`, discovery `ECNQSTN`.
+- **LAN discovery (phone → PC)**: the bridge listens on UDP `45678` (`ROOMDECK_UDP_PORT`). A phone sends the text `ROOMDECK_DISCOVER` to the broadcast address; the bridge replies to the sender with JSON `{ type: 'roomdeck', httpsPort, httpPort, version }`. The Android app does this in `BridgeDiscoveryPlugin.java` (Capacitor plugin `BridgeDiscovery`, method `discover()` returning `{ url }`), and `public/app.js` calls `Capacitor.Plugins.BridgeDiscovery.discover()` on boot when the saved bridge is missing or unreachable. Never accept `127.0.0.1`/`localhost` as a bridge address on the phone.
+- **Auto device discovery (PC → TV/Onkyo)**: `RoomDeck.start()` calls `autoConfigureDevices()` when `cfg.devices.tv.host` or `cfg.devices.onkyo.host` is empty. It runs `discoveryFn`, saves the first TV (host/protocol/port) and first Onkyo host, calls `_applyConfig`, and logs `Found TV … and Onkyo …`. Injected mock components skip this search.
 - **State shape**: the phone expects the fields produced by `RoomDeck.snapshot()` — `config`, `pc`, `tv`, `onkyo`, `update`, `discovery`, `catalogs`. If you add or rename a field, update `blankState()`, `render()` and any sheet that reads it in `public/app.js`, and update the integration test.
 
 ## Conventions and gotchas
@@ -55,6 +57,7 @@ Default ports: HTTPS PWA `8443`, HTTP certificate setup page `8080`. If either d
 - CSP is strict: static `/app.js` is a module; no inline scripts. SVG icons live in the sprite in `index.html`.
 - Service worker is network-first for page/static, never caches `/api/*`; a new worker claims clients and the app shows "App update ready" and idle-reloads.
 - Desktop shell: the main process removes `X-Frame-Options` and `frame-ancestors` only for the loopback bridge URL so `electron/shell.html` can frame `https://127.0.0.1:<port>/?desktop=1`. The phone iframe is 412 px wide (phone layout); the desktop iframe is wide (sidebar layout). `DESKTOP_APP` skips pairing and connects over the loopback WebSocket (`desktopLocal: true`).
+- Desktop shell pairing panel: `preload.cjs` exposes `window.roomdeckInfo.get()` and `.newCode()` through IPC (`bridge:info`, `bridge:new-code` in `electron/main.mjs`). `bridge:new-code` writes a new pairing code with `saveConfig`, clears `tokenHash`, closes the current WebSocket clients, and returns fresh URLs + QR data URLs (`qrcode` package, `img-src data:` in the shell CSP). The selected view mode is stored in `localStorage` under `roomdeck.shell.mode`.
 - Auto-update is deliberately conservative: only `git status --porcelain` clean + `git pull --ff-only`; it waits for idle with no phone connected (4 s), then exits with code **75** so `start.bat` restarts the bridge. A default GitHub feed 404 means "not configured yet" and is quiet, not an error.
 - The Windows helper only runs on `win32`. PC actions throw friendly errors when the helper is unavailable; TV/Onkyo still work.
 - Certificates are generated with `node-forge` (RSA 2048). Reuse the existing CA; regenerate the server cert when the LAN IP changes. Fingerprint uses Node's `crypto.X509Certificate` (forge's fingerprint helper does not accept sha256 in this version).

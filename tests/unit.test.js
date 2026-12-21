@@ -16,6 +16,7 @@ import {
   buildTizenUrl, buildTizenKeyMessage, buildTizenTextMessages, buildTizenAppMessage, TV_KEYS
 } from '../src/samsung.js';
 import { classifyOpenPorts } from '../src/discovery.js';
+import { RoomDeck } from '../src/roomdeck.js';
 import { compareVersions, parseFeed, Updater } from '../src/updater.js';
 
 const tmp = (t, prefix = 'roomdeck-') => {
@@ -327,4 +328,33 @@ test('updater: apply pulls only a clean git checkout', async (t) => {
   const noGit = new Updater({ currentVersion: '0.1.0', feedUrl: 'https://example.test/feed', rootDir: tmp(t), fetchImpl, gitRunner });
   await noGit.check();
   await assert.rejects(() => noGit.apply(), /not a git checkout/);
+});
+
+test('bridge: missing TV and Onkyo addresses are found on the LAN and saved', async (t) => {
+  const dir = tmp(t);
+  const cfg = loadConfig(dir);
+  const entries = [];
+  const logger = { log(level, source, message) { entries.push({ level, source, message }); } };
+  const configured = { tv: null, onkyo: null };
+  const tv = { on: () => {}, off: () => {}, configure: (v) => { configured.tv = v; }, start() {}, stop() {} };
+  const onkyo = { on: () => {}, off: () => {}, configure: (v) => { configured.onkyo = v; }, start() {}, stop() {} };
+  const deck = new RoomDeck({
+    cfg, dataDir: dir, logger,
+    components: { tv, onkyo, tokenStore: { get: () => '', set: () => {} } },
+    discoveryFn: async () => ([
+      { type: 'tv', host: '192.168.1.50', port: 55000, protocol: 'legacy' },
+      { type: 'onkyo', host: '192.168.1.60', port: 60128 }
+    ])
+  });
+  assert.equal(deck.autoDiscoverDevices, false, 'injected mock devices skip automatic search');
+  await deck.autoConfigureDevices();
+  assert.equal(deck.cfg.devices.tv.host, '192.168.1.50');
+  assert.equal(deck.cfg.devices.tv.protocol, 'legacy');
+  assert.equal(deck.cfg.devices.onkyo.host, '192.168.1.60');
+  assert.equal(configured.tv.host, '192.168.1.50');
+  assert.equal(configured.onkyo.host, '192.168.1.60');
+  const saved = loadConfig(dir);
+  assert.equal(saved.devices.tv.host, '192.168.1.50');
+  assert.equal(saved.devices.onkyo.host, '192.168.1.60');
+  assert.ok(entries.some((e) => /Found TV 192\.168\.1\.50 and Onkyo 192\.168\.1\.60/.test(e.message)));
 });

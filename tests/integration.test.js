@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import dgram from 'node:dgram';
 import http from 'node:http';
 import https from 'node:https';
 import { EventEmitter } from 'node:events';
@@ -11,7 +12,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 
 import { createRoomDeckServer } from '../src/app.js';
 import { ActivityLog } from '../src/store.js';
-import { loadConfig, saveConfig } from '../src/config.js';
+import { loadConfig, saveConfig, readVersion } from '../src/config.js';
 import { LegacyFrameParser, SamsungTizenRemote } from '../src/samsung.js';
 import { EiscpStreamParser } from '../src/onkyo.js';
 
@@ -194,12 +195,25 @@ test('bridge end-to-end: pairing, PWA files, remote actions and device state (mo
   const pc = startMockPc();
   const logger = new ActivityLog({ echo: false });
   const app = await createRoomDeckServer({
-    cfg, dataDir: dir, logger, components: { pc }, httpsPort: 0, httpPort: 0, host: '127.0.0.1',
+    cfg, dataDir: dir, logger, components: { pc }, httpsPort: 0, httpPort: 0, host: '127.0.0.1', udpPort: 0,
     updater: null, autoApplyIdleMs: 999999,
     discoveryFn: async () => [{ type: 'onkyo', host: '10.0.0.55', port: 60128, label: 'Onkyo TX-NR626', detail: 'eISCP on port 60128' }]
   });
   const info = await app.start();
   t.after(async () => { try { await app.close(); } catch { /* ignore */ } });
+
+  /* ---------- LAN discovery advert (used by the Android app to find the PC) ---------- */
+  assert.ok(info.udpPort > 0, 'bridge listens for LAN discovery');
+  const advert = await new Promise((resolve, reject) => {
+    const sock = dgram.createSocket('udp4');
+    const timer = setTimeout(() => { try { sock.close(); } catch { /* ignore */ } reject(new Error('UDP discovery timeout')); }, 2000);
+    sock.once('message', (msg) => { clearTimeout(timer); sock.close(); resolve(JSON.parse(msg.toString('utf8'))); });
+    sock.once('error', (err) => { clearTimeout(timer); try { sock.close(); } catch { /* ignore */ } reject(err); });
+    sock.send('ROOMDECK_DISCOVER', info.udpPort, '127.0.0.1');
+  });
+  assert.equal(advert.type, 'roomdeck');
+  assert.equal(advert.httpsPort, info.httpsPort);
+  assert.equal(advert.httpPort, info.httpPort);
 
   /* ---------- HTTPS static + pairing API + HTTP setup ---------- */
   const html = await request({ port: info.httpsPort, path: '/' });
@@ -272,7 +286,7 @@ test('bridge end-to-end: pairing, PWA files, remote actions and device state (mo
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
 
   await waitFor(() => latest && latest.tv.connected && latest.onkyo.connected && latest.onkyo.power === true && latest.onkyo.volume === 50, 6000, 'device state');
-  assert.equal(latest.version, '0.1.0');
+  assert.equal(latest.version, readVersion());
   assert.equal(latest.tv.activeProtocol, 'legacy');
   assert.equal(latest.tv.port, legacy.port);
   assert.equal(latest.tv.pairing, false);
@@ -384,7 +398,7 @@ test('Android/desktop bridge access: CORS for the APK origin and loopback-only d
   const pc = startMockPc();
   const logger = new ActivityLog({ echo: false });
   const app = await createRoomDeckServer({
-    cfg, dataDir: dir, logger, components: { pc }, httpsPort: 0, httpPort: 0, host: '127.0.0.1',
+    cfg, dataDir: dir, logger, components: { pc }, httpsPort: 0, httpPort: 0, host: '127.0.0.1', udpPort: 0,
     updater: null, autoApplyIdleMs: 999999, desktopLocal: true
   });
   const info = await app.start();

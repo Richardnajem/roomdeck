@@ -60,11 +60,12 @@
     <p class="muted">Type the bridge address shown in the RoomDeck window on your PC. The phone and PC must be on the same Wi-Fi.</p>
     <form id="bridgeForm" autocomplete="off">
       <label class="sr-only" for="bridgeUrl">Bridge address</label>
-      <input id="bridgeUrl" class="text-input bridge-input" type="url" inputmode="url" placeholder="https://192.168.1.20:8443" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+      <input id="bridgeUrl" class="text-input bridge-input" type="url" inputmode="url"       placeholder="https://192.168.1.20:8443" autocapitalize="off" spellcheck="false" enterkeyhint="go">
       <button type="submit" id="bridgeSubmit" class="btn primary wide">Connect</button>
     </form>
+    <button type="button" id="bridgeSearch" class="btn wide" style="margin-top:10px">Search for my PC</button>
     <p id="bridgeError" class="form-error hidden" role="alert"></p>
-    <p class="tiny">First time? Open <code>http://&lt;PC-IP&gt;:8080/</code> in Chrome on this phone and install the RoomDeck certificate. Then come back and connect.</p>
+    <p class="tiny">RoomDeck finds your PC on the same Wi-Fi and connects by itself. If it does not, open the <strong>Phone setup</strong> panel in the RoomDeck desktop window and install the certificate once.</p>
   </div>
 </div>
 

@@ -3,6 +3,7 @@ import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import dgram from 'node:dgram';
 import os from 'node:os';
 import { WebSocketServer } from 'ws';
 import {
@@ -177,7 +178,7 @@ export async function createRoomDeckServer({
   cfg, dataDir = DEFAULT_DATA_DIR, logger = null, components = {}, updater = null,
   restart = null, httpsPort = 8443, httpPort = 8080, host = '0.0.0.0', certDir = null,
   discoveryFn = undefined, autoApplyIdleMs = 4000, enablePortScan = undefined, desktopLocal = false,
-  autoPorts = false
+  autoPorts = false, udpPort = Number(process.env.ROOMDECK_UDP_PORT || 45678)
 } = {}) {
   if (!cfg) throw new Error('createRoomDeckServer needs a config object.');
   if (!logger) logger = new ActivityLog({ echo: false });
@@ -354,6 +355,36 @@ export async function createRoomDeckServer({
     return null;
   }
 
+  let udpSocket = null;
+  function startUdpAdvert() {
+    if (udpPort === null || udpPort === false) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      let settled = false;
+      const done = (port) => { if (!settled) { settled = true; resolve(port); } };
+      socket.on('error', (err) => {
+        logger.log('warn', 'bridge', `LAN discovery is off: ${err.message}`);
+        try { socket.close(); } catch { /* ignore */ }
+        if (udpSocket === socket) udpSocket = null;
+        done(null);
+      });
+      socket.on('message', (msg, rinfo) => {
+        if (msg.toString('utf8').trim() !== 'ROOMDECK_DISCOVER') return;
+        const https = httpsServer.address()?.port;
+        const http = httpServer.address()?.port;
+        if (!https) return;
+        const reply = Buffer.from(JSON.stringify({
+          type: 'roomdeck', httpsPort: https, httpPort: http, version: readVersion()
+        }));
+        socket.send(reply, rinfo.port, rinfo.address, () => {});
+      });
+      socket.bind(udpPort, '0.0.0.0', () => {
+        udpSocket = socket;
+        done(socket.address().port);
+      });
+    });
+  }
+
   function listen(server, port) {
     return new Promise((resolve, reject) => {
       const onError = (err) => {
@@ -404,11 +435,17 @@ export async function createRoomDeckServer({
         throw err;
       }
       if (httpsPort === 0 || usedFallback) publicUrl = `https://${firstLanIp()}:${h.port}`;
+      const udp = await startUdpAdvert();
       deck.start();
-      return { httpsPort: h.port, httpPort: s.port, publicUrl, caCertPath: certs.caCertPath, caFingerprint: certs.caFingerprint };
+      return { httpsPort: h.port, httpPort: s.port, udpPort: udp, publicUrl, caCertPath: certs.caCertPath, caFingerprint: certs.caFingerprint };
     },
     async close() {
       deck.stop();
+      if (udpSocket) {
+        const socket = udpSocket;
+        udpSocket = null;
+        try { socket.close(); } catch { /* ignore */ }
+      }
       for (const ws of wss.clients) {
         try { ws.close(1001, 'Server closing'); } catch { /* ignore */ }
       }

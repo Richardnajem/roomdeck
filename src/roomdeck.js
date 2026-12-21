@@ -61,6 +61,9 @@ export class RoomDeck extends EventEmitter {
     this.autoApplyTried = false;
     this.started = false;
     this.subscriptions = [];
+    this.autoConfiguring = false;
+    // Injected mock devices (tests) skip the automatic LAN search.
+    this.autoDiscoverDevices = !(components.tv || components.onkyo);
   }
 
   start() {
@@ -93,6 +96,53 @@ export class RoomDeck extends EventEmitter {
       this.subscriptions.push(() => this.logger.off?.('entry', onEntry));
     }
     this.logger?.log('info', 'bridge', `RoomDeck ${this.version} bridge started.`);
+    if (this.autoDiscoverDevices && (!this.cfg.devices.tv.host || !this.cfg.devices.onkyo.host)) {
+      this.autoConfigureDevices().catch(() => {});
+    }
+  }
+
+  /**
+   * Fill any missing TV / Onkyo address from the local network, save it and connect.
+   * Runs at start so the phone can control the devices without typing IP addresses.
+   */
+  async autoConfigureDevices() {
+    if (this.autoConfiguring) return;
+    const needTv = !this.cfg.devices.tv.host;
+    const needOnkyo = !this.cfg.devices.onkyo.host;
+    if (!needTv && !needOnkyo) return;
+    this.autoConfiguring = true;
+    try {
+      const results = await this.discoveryFn({});
+      const oldCfg = this.cfg;
+      const next = structuredClone(this.cfg);
+      const foundTv = needTv ? results.find((r) => r.type === 'tv') : null;
+      const foundOnkyo = needOnkyo ? results.find((r) => r.type === 'onkyo') : null;
+      if (foundTv) {
+        next.devices.tv.host = foundTv.host;
+        next.devices.tv.protocol = foundTv.protocol || 'auto';
+        next.devices.tv.port = foundTv.port || null;
+      }
+      if (foundOnkyo) {
+        next.devices.onkyo.host = foundOnkyo.host;
+        if (foundOnkyo.port) next.devices.onkyo.port = foundOnkyo.port;
+      }
+      if (foundTv || foundOnkyo) {
+        this.cfg = next;
+        saveConfig(next, this.dataDir);
+        await this._applyConfig(oldCfg, next);
+        const parts = [];
+        if (foundTv) parts.push(`TV ${foundTv.host}`);
+        if (foundOnkyo) parts.push(`Onkyo ${foundOnkyo.host}`);
+        this.logger?.log('info', 'discovery', `Found ${parts.join(' and ')} on the local network. Saved and connecting.`);
+        this.broadcastState();
+      } else {
+        this.logger?.log('info', 'discovery', 'No TV or Onkyo found on the local network yet.');
+      }
+    } catch (err) {
+      this.logger?.log('warn', 'discovery', `Automatic device search failed: ${err?.message || err}`);
+    } finally {
+      this.autoConfiguring = false;
+    }
   }
 
   stop() {

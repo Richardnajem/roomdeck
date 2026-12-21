@@ -1,8 +1,9 @@
 /* RoomDeck Desktop (Electron): runs the bridge in-process and opens the remote UI. */
-import { app, BrowserWindow, dialog, shell, session } from 'electron';
+import { app, BrowserWindow, dialog, shell, session, ipcMain } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import QRCode from 'qrcode';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
@@ -17,6 +18,7 @@ let mainWindow = null;
 let server = null;
 let info = null;
 let logger = null;
+let bridgeCfg = null;
 let quitting = false;
 
 const dataDir = path.join(app.getPath('userData'), 'data');
@@ -26,10 +28,12 @@ process.env.ROOMDECK_PC_AGENT = process.env.ROOMDECK_PC_AGENT
 
 async function startBridge() {
   const { loadConfig } = await import('../src/config.js');
+  // startBridge runs once at launch; pairing helpers are imported below on demand.
   const { ActivityLog } = await import('../src/store.js');
   const { Updater } = await import('../src/updater.js');
   const { createRoomDeckServer } = await import('../src/app.js');
   const cfg = loadConfig(dataDir);
+  bridgeCfg = cfg;
   logger = new ActivityLog();
   const httpsPort = Number(process.env.ROOMDECK_HTTPS_PORT || 8443);
   const httpPort = Number(process.env.ROOMDECK_HTTP_PORT || 8080);
@@ -83,6 +87,50 @@ function shellPage() {
   return path.join(__dirname, 'shell.html');
 }
 
+async function pairingInfo() {
+  const { localAddresses } = await import('../src/certs.js');
+  const { readVersion } = await import('../src/config.js');
+  const ips = localAddresses().filter((ip) => ip !== '127.0.0.1');
+  const primary = ips[0] || '127.0.0.1';
+  const appUrl = `https://${primary}:${info.httpsPort}/`;
+  const setupUrl = `http://${primary}:${info.httpPort}/`;
+  let qrApp = '';
+  let qrSetup = '';
+  try {
+    qrApp = await QRCode.toDataURL(appUrl, { margin: 1, width: 220 });
+    qrSetup = await QRCode.toDataURL(setupUrl, { margin: 1, width: 220 });
+  } catch { /* QR is optional */ }
+  return {
+    version: readVersion(),
+    pairCode: bridgeCfg?.pairCode || '',
+    appUrl,
+    setupUrl,
+    otherApps: ips.slice(1).map((ip) => `https://${ip}:${info.httpsPort}/`),
+    httpPort: info.httpPort,
+    httpsPort: info.httpsPort,
+    caFingerprint: info.caFingerprint,
+    qrApp,
+    qrSetup,
+    paired: Boolean(bridgeCfg?.tokenHash)
+  };
+}
+
+function registerShellIpc() {
+  ipcMain.handle('bridge:info', () => pairingInfo());
+  ipcMain.handle('bridge:new-code', async () => {
+    const { newPairCode, saveConfig } = await import('../src/config.js');
+    if (!bridgeCfg) throw new Error('The bridge is not running.');
+    bridgeCfg.pairCode = newPairCode();
+    bridgeCfg.tokenHash = null;
+    saveConfig(bridgeCfg, dataDir);
+    for (const ws of server?.wss?.clients || []) {
+      try { ws.close(4001, 'New pairing code'); } catch { /* ignore */ }
+    }
+    logger?.log('info', 'settings', 'New pairing code created from the desktop window.');
+    return pairingInfo();
+  });
+}
+
 function createWindow() {
   const iconPath = path.join(root, 'build', 'icon.ico');
   mainWindow = new BrowserWindow({
@@ -98,7 +146,8 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      preload: path.join(__dirname, 'preload.cjs')
     }
   });
   mainWindow.once('ready-to-show', () => mainWindow?.show());
@@ -142,6 +191,7 @@ app.whenReady().then(async () => {
   try {
     await startBridge();
     trustLocalBridge();
+    registerShellIpc();
     createWindow();
   } catch (err) {
     const portInUse = err?.code === 'EADDRINUSE';
