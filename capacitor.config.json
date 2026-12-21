@@ -1,0 +1,13 @@
+{
+  "appId": "com.richardnajem.roomdeck",
+  "appName": "RoomDeck",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "backgroundColor": "#000000",
+    "allowMixedContent": false
+  }
+}

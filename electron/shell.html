@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src https://127.0.0.1:*; img-src 'self' data:;">
+  <title>RoomDeck</title>
+  <link rel="stylesheet" href="shell.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <span class="mark"></span>
+      <span class="brand-text"><strong>RoomDeck</strong><small id="bridgeAddress">Desktop app</small></span>
+    </div>
+    <nav class="modes" aria-label="View mode">
+      <button type="button" class="mode-btn" data-mode="phone">Phone</button>
+      <button type="button" class="mode-btn" data-mode="desktop">Desktop</button>
+      <button type="button" class="mode-btn active" data-mode="both">Both</button>
+    </nav>
+    <span class="hint">Phone GUI and desktop GUI of the same remote</span>
+  </header>
+
+  <main id="stage" data-mode="both">
+    <div id="phoneWrap" class="frame phone-wrap">
+      <div class="frame-label">Phone view · 412 × 915</div>
+      <div class="screen phone-screen"><iframe id="phoneFrame" title="RoomDeck phone view" allow="screen-wake-lock"></iframe></div>
+    </div>
+    <div id="desktopWrap" class="frame desktop-wrap">
+      <div class="frame-label">Desktop view · sidebar layout</div>
+      <div class="screen desktop-screen"><iframe id="desktopFrame" title="RoomDeck desktop view" allow="screen-wake-lock"></iframe></div>
+    </div>
+  </main>
+
+  <script src="shell.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">RoomDeck</string>
+    <string name="title_activity_main">RoomDeck</string>
+    <string name="package_name">com.richardnajem.roomdeck</string>
+    <string name="custom_url_scheme">com.richardnajem.roomdeck</string>
+</resources>

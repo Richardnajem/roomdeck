@@ -1,0 +1,84 @@
+{
+  "name": "roomdeck",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Installable OLED-safe remote for an Acer Predator PC, Samsung UA85S9AR TV and Onkyo TX-NR626 receiver: local bridge, PWA, Windows desktop app and Android app.",
+  "main": "electron/main.mjs",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node src/server.js",
+    "test": "node --test tests/*.test.js",
+    "verify": "npm test",
+    "new-code": "node src/server.js --new-code",
+    "electron": "electron electron/main.mjs",
+    "build:exe": "electron-builder --win nsis portable",
+    "cap:sync": "npx cap sync android",
+    "cap:android": "npx cap sync android && node scripts/build-android.cjs",
+    "cap:open": "npx cap open android"
+  },
+  "dependencies": {
+    "node-forge": "^1.3.1",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/cli": "^8.6.2",
+    "@capacitor/core": "^8.6.2",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.richardnajem.roomdeck",
+    "productName": "RoomDeck",
+    "copyright": "Copyright © 2026 Richard Najem",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "public/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "src/pc-agent.ps1",
+        "to": "pc-agent.ps1"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "RoomDeck-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "RoomDeck-Portable-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "RoomDeck"
+    }
+  }
+}

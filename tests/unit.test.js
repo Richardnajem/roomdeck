@@ -1,0 +1,330 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  applyConfigPatch, cleanHost, cleanMac, cleanPort, defaultConfig, loadConfig, publicConfig, resetPairing, saveConfig
+} from '../src/config.js';
+import { checkPairCode, isValidToken, issueToken, PairLimiter } from '../src/auth.js';
+import {
+  buildIscpPacket, EiscpStreamParser, parseIscpMessage, encodeVolume, decodeVolume
+} from '../src/onkyo.js';
+import {
+  buildMagicPacket, buildLegacyHandshake, buildLegacyKeyFrame, LegacyFrameParser, classifyLegacyResponse,
+  buildTizenUrl, buildTizenKeyMessage, buildTizenTextMessages, buildTizenAppMessage, TV_KEYS
+} from '../src/samsung.js';
+import { classifyOpenPorts } from '../src/discovery.js';
+import { compareVersions, parseFeed, Updater } from '../src/updater.js';
+
+const tmp = (t, prefix = 'roomdeck-') => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+/* ------------------------------------------------------------------ */
+/* Config + auth                                                       */
+/* ------------------------------------------------------------------ */
+
+test('config: hosts, ports and MAC are validated', () => {
+  assert.equal(cleanHost(' 192.168.1.50 '), '192.168.1.50');
+  assert.equal(cleanHost('tv.local'), 'tv.local');
+  assert.equal(cleanHost(''), '');
+  assert.throws(() => cleanHost('http://192.168.1.50'), /without http/);
+  assert.throws(() => cleanHost('192.168.1.50/path'), /without http/);
+  assert.equal(cleanPort('', null), null);
+  assert.equal(cleanPort('8443', null), 8443);
+  assert.throws(() => cleanPort('70000', null), /1 to 65535/);
+  assert.equal(cleanMac('aa-bb-cc-dd-ee-ff'), 'AA:BB:CC:DD:EE:FF');
+  assert.throws(() => cleanMac('not-a-mac'), /MAC address/);
+});
+
+test('config: defaults hide secrets and settings patches are validated', (t) => {
+  const dir = tmp(t);
+  const cfg = loadConfig(dir);
+  assert.match(cfg.pairCode, /^\d{6}$/);
+  assert.equal(cfg.tokenHash, null);
+  assert.equal(cfg.devices.onkyo.volumeMax, 80);
+  assert.ok(fs.existsSync(path.join(dir, 'config.json')));
+
+  const pub = publicConfig(cfg);
+  assert.equal('pairCode' in pub, false);
+  assert.equal('tokenHash' in pub, false);
+  assert.equal(pub.devices.tv.protocol, 'auto');
+
+  const next = applyConfigPatch(cfg, {
+    tv: { host: '192.168.1.50', protocol: 'legacy', port: '55000', mac: 'aa-bb-cc-dd-ee-ff' },
+    onkyo: { host: '192.168.1.60', port: '60128', volumeMax: 80 },
+    ui: { autoDimSeconds: 30, dimLevel: 85, pointerSpeed: 1.75 }
+  });
+  assert.equal(next.devices.tv.host, '192.168.1.50');
+  assert.equal(next.devices.tv.protocol, 'legacy');
+  assert.equal(next.devices.tv.port, 55000);
+  assert.equal(next.devices.tv.mac, 'AA:BB:CC:DD:EE:FF');
+  assert.equal(next.devices.onkyo.host, '192.168.1.60');
+  assert.equal(next.ui.autoDimSeconds, 30);
+  assert.equal(next.ui.pointerSpeed, 1.75);
+
+  assert.throws(() => applyConfigPatch(cfg, { tv: { protocol: 'weird' } }), /TV protocol/);
+  assert.throws(() => applyConfigPatch(cfg, { onkyo: { volumeMax: 90 } }), /volume scale/);
+  assert.throws(() => applyConfigPatch(cfg, { ui: { autoDimSeconds: 15 } }), /Auto-dim/);
+  assert.throws(() => applyConfigPatch(cfg, { update: { feedUrl: 'http://insecure.example/feed' } }), /https/);
+  assert.throws(() => applyConfigPatch(cfg, { ui: { pointerSpeed: 9 } }), /Pointer speed/);
+});
+
+test('config: resetPairing makes a new code and drops the old token', (t) => {
+  const dir = tmp(t);
+  const cfg = loadConfig(dir);
+  const token = issueToken(cfg);
+  saveConfig(cfg, dir);
+  assert.equal(isValidToken(token, cfg), true);
+  const next = resetPairing(dir);
+  assert.match(next.pairCode, /^\d{6}$/);
+  assert.equal(next.tokenHash, null);
+  assert.equal(isValidToken(token, next), false);
+});
+
+test('auth: pairing code, token and rate limit work', () => {
+  const cfg = { pairCode: '123456', tokenHash: null };
+  assert.equal(checkPairCode('123456', cfg), true);
+  assert.equal(checkPairCode(' 123456 ', cfg), true);
+  assert.equal(checkPairCode('123457', cfg), false);
+  assert.equal(checkPairCode('12345', cfg), false);
+  const token = issueToken(cfg);
+  assert.match(token, /^[a-f0-9]{48}$/);
+  assert.equal(isValidToken(token, cfg), true);
+  assert.equal(isValidToken('0'.repeat(48), cfg), false);
+  assert.equal(isValidToken('', cfg), false);
+
+  const limiter = new PairLimiter({ maxAttempts: 2, windowMs: 1000, blockMs: 5000 });
+  const t0 = 10_000;
+  assert.equal(limiter.check('a', t0).allowed, true);
+  limiter.fail('a', t0);
+  assert.equal(limiter.check('a', t0).allowed, true);
+  limiter.fail('a', t0 + 10);
+  const blocked = limiter.check('a', t0 + 20);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.retryAfter, 5);
+  assert.equal(limiter.check('b', t0 + 20).allowed, true);
+  assert.equal(limiter.check('a', t0 + 6000).allowed, true);
+  limiter.fail('c', t0);
+  limiter.succeed('c');
+  assert.equal(limiter.check('c', t0).allowed, true);
+});
+
+/* ------------------------------------------------------------------ */
+/* Onkyo eISCP                                                         */
+/* ------------------------------------------------------------------ */
+
+test('Onkyo: packet header, command bytes and discovery packet', () => {
+  const packet = buildIscpPacket('PWR01');
+  assert.equal(packet.length, 16 + 8);
+  assert.equal(packet.subarray(0, 4).toString('ascii'), 'ISCP');
+  assert.equal(packet.readUInt32BE(4), 16);
+  assert.equal(packet.readUInt32BE(8), 8);
+  assert.equal(packet[12], 1);
+  assert.equal(packet.subarray(16).toString('ascii'), '!1PWR01\r');
+  assert.throws(() => buildIscpPacket('BAD COMMAND'), /Invalid/);
+  assert.throws(() => buildIscpPacket('TOOLONGCOMMANDVALUE'), /Invalid/);
+  const disc = buildIscpPacket('ECNQSTN', 'x');
+  assert.equal(disc.subarray(16).toString('ascii'), '!xECNQSTN\r');
+});
+
+test('Onkyo: stream parser handles split packets, several packets and noise', () => {
+  const parser = new EiscpStreamParser();
+  const one = buildIscpPacket('PWR01');
+  const two = buildIscpPacket('MVL28');
+  assert.deepEqual(parser.push(one.subarray(0, 7)), []);
+  assert.deepEqual(parser.push(Buffer.concat([one.subarray(7), two])), ['PWR01', 'MVL28']);
+  assert.deepEqual(parser.push(Buffer.concat([Buffer.from('junk'), buildIscpPacket('AMT00')])), ['AMT00']);
+  assert.equal(parseIscpMessage(Buffer.from('!1PWR01\x1a\r\n')), 'PWR01');
+  assert.equal(parseIscpMessage(Buffer.from('!xECNQSTN\r')), 'ECNQSTN');
+});
+
+test('Onkyo: volume conversion follows the 0-80 and 0-100 scales', () => {
+  assert.equal(decodeVolume('28', 80), 50);
+  assert.equal(decodeVolume('50', 80), 100);
+  assert.equal(decodeVolume('64', 80), 100);
+  assert.equal(decodeVolume('32', 100), 50);
+  assert.equal(encodeVolume(50, 80), '28');
+  assert.equal(encodeVolume(100, 80), '50');
+  assert.equal(encodeVolume(0, 100), '00');
+  assert.equal(encodeVolume(50, 100), '32');
+  assert.equal(encodeVolume(-5, 80), '00');
+  assert.throws(() => encodeVolume('loud', 80), /Volume must be a number/);
+});
+
+/* ------------------------------------------------------------------ */
+/* Samsung legacy + Tizen                                              */
+/* ------------------------------------------------------------------ */
+
+const tvFrame = (payload, tvName = 'MockTV') => {
+  const name = Buffer.from(tvName, 'utf8');
+  const head = Buffer.alloc(3 + name.length + 2);
+  head[0] = 0x02;
+  head.writeUInt16LE(name.length, 1);
+  name.copy(head, 3);
+  head.writeUInt16LE(payload.length, 3 + name.length);
+  return Buffer.concat([head, payload]);
+};
+
+test('Samsung legacy: handshake and key frames match the 2013 protocol', () => {
+  const hs = buildLegacyHandshake({ ip: '192.168.1.20', remoteId: 'roomdeck', name: 'RoomDeck' });
+  assert.equal(hs[0], 0x00);
+  assert.equal(hs.readUInt16LE(1), 0);
+  assert.equal(hs.readUInt16LE(3), hs.length - 5);
+  assert.equal(hs[5], 0x64);
+  assert.equal(hs[6], 0x00);
+  const key = buildLegacyKeyFrame('KEY_HOME');
+  assert.deepEqual([...key.subarray(0, 5)], [0x00, 0x00, 0x00, 5 + 12, 0x00]);
+  assert.equal(key.readUInt16LE(8), 12);
+  assert.equal(key.subarray(10).toString('ascii'), Buffer.from('KEY_HOME').toString('base64'));
+
+  const parser = new LegacyFrameParser();
+  const granted = tvFrame(Buffer.from([0x64, 0x00, 0x01, 0x00]));
+  const accepted = tvFrame(Buffer.from([0x00, 0x00, 0x00, 0x00]));
+  const cut = parser.push(granted.subarray(0, 5));
+  assert.deepEqual(cut, []);
+  const frames = parser.push(Buffer.concat([granted.subarray(5), accepted]));
+  assert.equal(frames.length, 2);
+  assert.equal(frames[0].tvName, 'MockTV');
+  assert.equal(classifyLegacyResponse(frames[0].payload), 'granted');
+  assert.equal(classifyLegacyResponse(frames[1].payload), 'accepted');
+  assert.equal(classifyLegacyResponse(Buffer.from([0x64, 0x00, 0x00, 0x00])), 'denied');
+  assert.equal(classifyLegacyResponse(Buffer.from([0x0a, 0x00, 0x02, 0x00, 0x00, 0x00])), 'waiting');
+  assert.equal(classifyLegacyResponse(Buffer.from([0x65, 0x00])), 'cancelled');
+});
+
+test('Samsung key maps: UA85S9AR uses KEY_CONTENTS and KEY_POWEROFF', () => {
+  assert.equal(TV_KEYS.home.legacy, 'KEY_CONTENTS');
+  assert.equal(TV_KEYS.home.tizen, 'KEY_HOME');
+  assert.equal(TV_KEYS.power.legacy, 'KEY_POWEROFF');
+  assert.equal(TV_KEYS.power.tizen, 'KEY_POWER');
+  assert.equal(TV_KEYS.enter.legacy, 'KEY_ENTER');
+  assert.equal(TV_KEYS.digit7.tizen, 'KEY_7');
+  assert.equal(TV_KEYS.volup.legacy, 'KEY_VOLUP');
+});
+
+test('Samsung Tizen: URL, token, keys, text and app messages', () => {
+  const url = buildTizenUrl({ host: '192.168.1.50', port: 8002, token: 'abc', name: 'RoomDeck' });
+  assert.match(url, /^wss:\/\/192\.168\.1\.50:8002\/api\/v2\/channels\/samsung\.remote\.control\?name=/);
+  assert.match(url, /&token=abc$/);
+  const parsedUrl = new URL(url);
+  assert.equal(Buffer.from(parsedUrl.searchParams.get('name'), 'base64').toString('utf8'), 'RoomDeck');
+  assert.equal(parsedUrl.searchParams.get('token'), 'abc');
+  const plain = buildTizenUrl({ host: '192.168.1.50', port: 8001, name: 'RoomDeck' });
+  assert.match(plain, /^ws:\/\//);
+  assert.equal(plain.includes('token='), false);
+
+  const key = JSON.parse(buildTizenKeyMessage('KEY_HOME'));
+  assert.equal(key.method, 'ms.remote.control');
+  assert.equal(key.params.Cmd, 'Click');
+  assert.equal(key.params.DataOfCmd, 'KEY_HOME');
+  assert.equal(key.params.TypeOfRemote, 'SendRemoteKey');
+
+  const [start, text, end] = buildTizenTextMessages('Hi TV').map((m) => JSON.parse(m));
+  assert.equal(start.params.event, 'custom.remote.textReceived');
+  assert.equal(text.params.DataOfCmd, 'base64');
+  assert.equal(Buffer.from(text.params.Cmd, 'base64').toString('utf8'), 'Hi TV');
+  assert.equal(end.params.TypeOfRemote, 'SendInputEnd');
+
+  const app = JSON.parse(buildTizenAppMessage('111299001912'));
+  assert.equal(app.params.event, 'ed.apps.launch');
+  assert.equal(app.params.data.appId, '111299001912');
+});
+
+test('Wake-on-LAN: magic packet is 6 FF bytes plus 16 copies of the MAC', () => {
+  const packet = buildMagicPacket('AA:BB:CC:DD:EE:FF');
+  assert.equal(packet.length, 102);
+  assert.deepEqual([...packet.subarray(0, 6)], [255, 255, 255, 255, 255, 255]);
+  assert.deepEqual([...packet.subarray(6, 12)], [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+  assert.deepEqual([...packet.subarray(96, 102)], [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+  assert.throws(() => buildMagicPacket(''), /valid TV MAC/);
+});
+
+/* ------------------------------------------------------------------ */
+/* Discovery + updater                                                 */
+/* ------------------------------------------------------------------ */
+
+test('discovery: open ports become selectable devices', () => {
+  assert.equal(classifyOpenPorts('10.0.0.5', [55000])[0].protocol, 'legacy');
+  const tizen = classifyOpenPorts('10.0.0.6', [8001, 8002]);
+  assert.equal(tizen.length, 1);
+  assert.equal(tizen[0].port, 8002);
+  assert.equal(classifyOpenPorts('10.0.0.7', [8001])[0].port, 8001);
+  assert.deepEqual(classifyOpenPorts('10.0.0.8', [80, 443]), []);
+});
+
+test('updater: version compare, feed parsing and update check', async (t) => {
+  assert.equal(compareVersions('0.2.0', '0.1.0'), 1);
+  assert.equal(compareVersions('0.1.0', '0.1.0'), 0);
+  assert.equal(compareVersions('0.1.0', '0.10.0'), -1);
+  assert.equal(compareVersions('v1.0.0', '1.0.0'), 0);
+  assert.equal(compareVersions('1.0.0', '1.0.0-beta'), 1);
+  assert.deepEqual(parseFeed({ tag_name: 'v0.2.0', html_url: 'https://example.test/r', body: 'Notes', published_at: '2026-12-19T00:00:00Z' }), {
+    version: '0.2.0', url: 'https://example.test/r', notes: 'Notes', publishedAt: '2026-12-19T00:00:00Z'
+  });
+  assert.equal(parseFeed({ version: '1.2.3' }).version, '1.2.3');
+  assert.throws(() => parseFeed({ version: 'latest' }), /valid version/);
+
+  const dir = tmp(t);
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    return { status: 200, ok: true, json: async () => ({ tag_name: 'v0.2.0', html_url: 'https://example.test/release', body: 'Faster touchpad.' }) };
+  };
+  const logger = { entries: [], log(level, source, message) { this.entries.push({ level, source, message }); } };
+  const updater = new Updater({ currentVersion: '0.1.0', feedUrl: 'https://example.test/feed', rootDir: dir, logger, fetchImpl, autoApply: false });
+  const state = await updater.check();
+  assert.equal(state.available, true);
+  assert.equal(state.latest, '0.2.0');
+  assert.equal(state.canApply, false);
+  assert.equal(calls[0], 'https://example.test/feed');
+  assert.equal(state.error, null);
+  assert.ok(state.checkedAt);
+});
+
+test('updater: 404 is a quiet not-configured state and errors are shown', async (t) => {
+  const dir = tmp(t);
+  const notFound = new Updater({ currentVersion: '0.1.0', feedUrl: 'https://example.test/none', rootDir: dir, fetchImpl: async () => ({ status: 404, ok: false }) });
+  const s1 = await notFound.check();
+  assert.equal(s1.configured, false);
+  assert.equal(s1.error, null);
+  assert.match(s1.note, /No release feed/);
+
+  const broken = new Updater({ currentVersion: '0.1.0', feedUrl: 'https://example.test/x', rootDir: dir, fetchImpl: async () => { throw new Error('offline'); } });
+  const s2 = await broken.check();
+  assert.equal(s2.available, false);
+  assert.match(s2.error, /offline/);
+});
+
+test('updater: apply pulls only a clean git checkout', async (t) => {
+  const dir = tmp(t);
+  fs.mkdirSync(path.join(dir, '.git'));
+  const gitCalls = [];
+  let dirty = false;
+  const fetchImpl = async () => ({ status: 200, ok: true, json: async () => ({ version: '0.2.0' }) });
+  const gitRunner = async (args) => {
+    gitCalls.push(args.join(' '));
+    if (args[0] === 'status') return dirty ? ' M src/server.js\n' : '';
+    if (args[0] === 'pull') return 'Already up to date.\n';
+    return '';
+  };
+  const updater = new Updater({ currentVersion: '0.1.0', feedUrl: 'https://example.test/feed', rootDir: dir, fetchImpl, gitRunner, autoApply: false });
+  const state = await updater.check();
+  assert.equal(state.canApply, true);
+  const result = await updater.apply();
+  assert.deepEqual(result, { ok: true, requiresRestart: true, version: '0.2.0' });
+  assert.deepEqual(gitCalls, ['status --porcelain', 'pull --ff-only']);
+  assert.equal(updater.snapshot().appliedVersion, '0.2.0');
+
+  dirty = true;
+  const second = new Updater({ currentVersion: '0.1.0', feedUrl: 'https://example.test/feed', rootDir: dir, fetchImpl, gitRunner, autoApply: false });
+  await second.check();
+  await assert.rejects(() => second.apply(), /local changes/);
+  const noGit = new Updater({ currentVersion: '0.1.0', feedUrl: 'https://example.test/feed', rootDir: tmp(t), fetchImpl, gitRunner });
+  await noGit.check();
+  await assert.rejects(() => noGit.apply(), /not a git checkout/);
+});

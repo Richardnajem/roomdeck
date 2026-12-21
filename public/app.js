@@ -1,0 +1,1948 @@
+/* RoomDeck PWA — dependency-free phone controller. */
+const TOKEN_KEY = 'roomdeck.token.v1';
+const TAB_KEY = 'roomdeck.tab.v1';
+const BRIDGE_KEY = 'roomdeck.bridge.v1';
+const NATIVE_APP = location.protocol === 'capacitor:' || location.origin === 'https://localhost';
+const DESKTOP_APP = new URLSearchParams(location.search).get('desktop') === '1';
+
+const FALLBACK_CATALOGS = {
+  inputs: [
+    { code: '10', label: 'BD/DVD' }, { code: '01', label: 'CBL/SAT' }, { code: '02', label: 'GAME' }, { code: '05', label: 'PC' },
+    { code: '03', label: 'AUX' }, { code: '23', label: 'TV/CD' }, { code: '22', label: 'PHONO' }, { code: '27', label: 'NET' },
+    { code: '29', label: 'USB' }, { code: '2E', label: 'BLUETOOTH' }, { code: '24', label: 'FM' }, { code: '25', label: 'AM' }
+  ],
+  zone2Inputs: [
+    { code: '23', label: 'TV/CD' }, { code: '22', label: 'PHONO' }, { code: '27', label: 'NET' },
+    { code: '29', label: 'USB' }, { code: '24', label: 'FM' }, { code: '25', label: 'AM' }
+  ],
+  listeningModes: [
+    { code: '00', label: 'Stereo' }, { code: '01', label: 'Direct' }, { code: '0C', label: 'All Ch Stereo' },
+    { code: '11', label: 'Pure Audio' }, { code: '0D', label: 'Theater-Dim' }, { code: '0F', label: 'Mono' },
+    { code: '13', label: 'Full Mono' }, { code: '40', label: 'Straight Decode' }
+  ],
+  apps: [
+    { id: '3201907018807', label: 'Netflix' }, { id: '111299001912', label: 'YouTube' },
+    { id: '3201910019365', label: 'Prime Video' }, { id: '3201901017640', label: 'Disney+' },
+    { id: '3201512006963', label: 'Plex' }, { id: '3201606009684', label: 'Spotify' }, { id: '3201807016597', label: 'Apple TV' }
+  ],
+  launchers: {
+    browser: 'Browser', explorer: 'File Explorer', notepad: 'Notepad', terminal: 'Terminal',
+    calculator: 'Calculator', taskmgr: 'Task Manager', settings: 'Windows Settings'
+  }
+};
+
+function blankState() {
+  return {
+    version: '', now: new Date().toISOString(),
+    config: {
+      devices: {
+        pc: { name: 'Acer Predator Helios Neo 16S AI' },
+        tv: { name: 'Samsung UA85S9AR', subtitle: 'One Connect Box', host: '', protocol: 'auto', port: null, mac: '' },
+        onkyo: { name: 'Onkyo TX-NR626', host: '', port: 60128, volumeMax: 80 }
+      },
+      ui: { autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true },
+      update: { feedUrl: '' }
+    },
+    pc: { available: true, ready: false, backend: 'builtin', host: '', remoteMouse: { running: false, version: null }, lastError: null },
+    tv: { configured: false, protocol: 'auto', activeProtocol: null, host: '', port: null, connected: false, pairing: false, power: null, lastError: null },
+    onkyo: {
+      configured: false, connected: false, model: null, power: null, volume: null, volumeMax: 80, muted: null, input: null, mode: null,
+      zone2: { power: null, volume: null, muted: null, input: null }, lastError: null
+    },
+    update: { current: '', latest: '', available: false, url: '', notes: '', publishedAt: null, checkedAt: null, error: null, configured: false, source: '', canApply: false, applying: false, appliedVersion: null, note: '' },
+    discovery: { running: false, results: [], error: null, scannedAt: null },
+    catalogs: FALLBACK_CATALOGS
+  };
+}
+
+const $ = (id) => document.getElementById(id);
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+function clone(value) { return JSON.parse(JSON.stringify(value)); }
+function safeUrl(value) { return /^https?:\/\//i.test(String(value || '')) ? String(value) : ''; }
+function apiUrl(path) { return bridgeBase ? `${bridgeBase}${path}` : path; }
+function normalizeBridgeUrl(raw) {
+  let value = String(raw || '').trim();
+  if (!value) throw new Error('Enter the bridge address shown in the RoomDeck window on the PC.');
+  if (!/^https?:\/\//i.test(value)) value = `https://${value}`;
+  let parsed;
+  try { parsed = new URL(value); } catch { throw new Error('Use an address like https://192.168.1.20:8443'); }
+  if (parsed.protocol !== 'https:') throw new Error('The bridge address must start with https://');
+  if (parsed.pathname && parsed.pathname !== '/') throw new Error('Use only the bridge address, without a path.');
+  const port = parsed.port || '8443';
+  return `https://${parsed.hostname.includes(':') ? `[${parsed.hostname}]` : parsed.hostname}:${port}`;
+}
+
+let state = blankState();
+let ws = null;
+let token = localStorage.getItem(TOKEN_KEY) || '';
+let bridgeBase = NATIVE_APP ? (localStorage.getItem(BRIDGE_KEY) || '') : '';
+let seq = 0;
+let retries = 0;
+let reconnectTimer = null;
+let staleDrag = false;
+let dragLock = false;
+let openSheetName = null;
+let modalOpen = false;
+let logEntries = [];
+let unreadLogs = 0;
+let discoveryWasRunning = false;
+let currentTab = ['pc', 'tv', 'onkyo'].includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : 'pc';
+let stickyMods = new Set();
+let appUpdateReady = false;
+let swHadController = false;
+let deferredInstallPrompt = null;
+let installStatus = '';
+const pending = new Map();
+let onkyoDragging = false;
+let zone2Dragging = false;
+let lastActivity = performance.now();
+let dimmed = false;
+let lastDimShift = 0;
+let keepAwakeLock = null;
+let lastWakeTry = 0;
+
+/* ------------------------------------------------------------------ */
+/* Small UI helpers                                                    */
+/* ------------------------------------------------------------------ */
+
+let toastTimer = null;
+function toast(message, isError = false) {
+  const el = $('toast');
+  el.textContent = String(message ?? '');
+  el.className = `toast show${isError ? ' error' : ''}`;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, isError ? 4200 : 2400);
+}
+
+function haptic(ms = 8) {
+  if (!state.config?.ui?.haptics) return;
+  try { navigator.vibrate?.(ms); } catch { /* ignore */ }
+}
+function supportsHaptics() { return typeof navigator.vibrate === 'function'; }
+
+function setChip(id, cls, text) {
+  const chip = $(id);
+  if (!chip) return;
+  chip.className = `chip ${cls}`;
+  const span = chip.querySelector('span');
+  if (span) span.textContent = text;
+}
+
+function setNotice(id, html, isError = false) {
+  const node = $(id);
+  if (!node) return;
+  if (!html) {
+    node.className = 'notice hidden';
+    node.innerHTML = '';
+    return;
+  }
+  node.className = `notice${isError ? ' error' : ''}`;
+  node.innerHTML = html;
+}
+
+const SETTINGS_BTN = '<button class="notice-btn" type="button" data-action="open-sheet" data-sheet="settings">Open Settings</button>';
+
+function setConn(status) {
+  const pill = $('connBtn');
+  const label = $('connLabel');
+  if (!pill || !label) return;
+  pill.classList.remove('online', 'offline', 'connecting');
+  pill.classList.add(status);
+  label.textContent = status === 'online' ? 'Online' : status === 'offline' ? 'Offline' : 'Connecting';
+  $('offlineBanner')?.classList.toggle('hidden', status === 'online');
+  updateBannersWrap();
+}
+
+function updateBannersWrap() {
+  const wrap = document.querySelector('.banners');
+  if (!wrap) return;
+  const any = [...wrap.children].some((child) => !child.classList.contains('hidden'));
+  wrap.classList.toggle('no-banners', !any);
+}
+
+/* ------------------------------------------------------------------ */
+/* WebSocket + actions                                                 */
+/* ------------------------------------------------------------------ */
+
+function rejectPending(message) {
+  for (const { reject, timer } of pending.values()) {
+    clearTimeout(timer);
+    reject(new Error(message));
+  }
+  pending.clear();
+}
+
+function connectWS() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (!token && !DESKTOP_APP) {
+    if (NATIVE_APP && !bridgeBase) showBridge();
+    else showPair();
+    return;
+  }
+  if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+  setConn('connecting');
+  let socket;
+  try {
+    const socketBase = bridgeBase ? bridgeBase.replace(/^http/i, 'ws') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
+    const query = token ? `?token=${encodeURIComponent(token)}` : '';
+    socket = new WebSocket(`${socketBase}/ws${query}`);
+  } catch (err) {
+    setConn('offline');
+    toast(`Could not open the bridge connection: ${err.message}`, true);
+    return;
+  }
+  ws = socket;
+
+  socket.onopen = () => {
+    if (ws !== socket) return;
+    retries = 0;
+    setConn('online');
+    if (staleDrag) {
+      staleDrag = false;
+      try { socket.send(JSON.stringify({ action: 'pc.click', button: 'left', click: 'up' })); } catch { /* ignore */ }
+    }
+  };
+
+  socket.onmessage = (event) => {
+    if (ws !== socket) return;
+    let msg;
+    try { msg = JSON.parse(event.data); } catch { return; }
+    handleMessage(msg);
+  };
+
+  socket.onerror = () => { /* onclose follows */ };
+
+  socket.onclose = async (event) => {
+    if (ws !== socket) return;
+    ws = null;
+    rejectPending('Bridge connection closed.');
+    if (dragLock) { dragLock = false; staleDrag = true; renderPadState(); }
+    setConn('offline');
+    if (event.code === 4001) {
+      clearToken();
+      showPair('This phone was replaced by a newer pairing. Enter the pairing code again.');
+      return;
+    }
+    if (!DESKTOP_APP) {
+      if (!token) return;
+      const status = await sessionStatus();
+      if (status === 'invalid') {
+        clearToken();
+        showPair('The pairing is no longer valid. Enter the code shown in the bridge window on the PC.');
+        return;
+      }
+      if (!token) return;
+    }
+    retries += 1;
+    const wait = Math.min(8000, Math.round(900 * 1.7 ** Math.min(retries, 6)));
+    reconnectTimer = setTimeout(connectWS, wait);
+  };
+}
+
+function handleMessage(msg) {
+  if (msg.type === 'state') {
+    const next = msg;
+    state = { ...blankState(), ...next, config: { ...blankState().config, ...(next.config || {}) } };
+    render();
+    return;
+  }
+  if (msg.type === 'result') {
+    const waiter = pending.get(msg.id);
+    if (!waiter) return;
+    pending.delete(msg.id);
+    clearTimeout(waiter.timer);
+    if (msg.ok) waiter.resolve(msg.data ?? null);
+    else waiter.reject(new Error(msg.error || 'Command failed.'));
+    return;
+  }
+  if (msg.type === 'log' && msg.entry) {
+    logEntries.unshift(msg.entry);
+    if (logEntries.length > 180) logEntries.length = 180;
+    if (msg.entry.level === 'error' && openSheetName !== 'logs') {
+      unreadLogs += 1;
+      renderLogBadge();
+    }
+    if (openSheetName === 'logs') renderLogsBody();
+    return;
+  }
+  if (msg.type === 'notice') {
+    if (msg.restarting) {
+      setConn('connecting');
+      toast(msg.message || 'Bridge is restarting…');
+    }
+  }
+}
+
+function sendAction(action, payload = {}, { quiet = false, timeout = 9000 } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      const err = new Error('Bridge is offline. Check Wi-Fi and try again.');
+      if (!quiet) toast(err.message, true);
+      reject(err);
+      return;
+    }
+    const id = `c${++seq}`;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      const err = new Error('The bridge did not answer in time.');
+      if (!quiet) toast(err.message, true);
+      reject(err);
+    }, timeout);
+    pending.set(id, {
+      resolve: (data) => { clearTimeout(timer); resolve(data); },
+      reject: (err) => { clearTimeout(timer); if (!quiet) toast(err.message, true); reject(err); }
+    });
+    try {
+      ws.send(JSON.stringify({ id, action, ...payload }));
+    } catch (err) {
+      clearTimeout(timer);
+      pending.delete(id);
+      const wrapped = new Error(`Could not send the command: ${err.message}`);
+      if (!quiet) toast(wrapped.message, true);
+      reject(wrapped);
+    }
+  });
+}
+
+/** Fire-and-forget for touchpad movement. Returns false when offline. */
+function sendFire(action, payload = {}) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify({ action, ...payload }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearToken() {
+  token = '';
+  localStorage.removeItem(TOKEN_KEY);
+}
+function storeToken(value) {
+  token = value;
+  localStorage.setItem(TOKEN_KEY, value);
+}
+
+async function sessionStatus() {
+  try {
+    const res = await fetch(apiUrl('/api/session'), { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+    if (res.status === 401) return 'invalid';
+    return res.ok ? 'valid' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Pairing / app visibility                                            */
+/* ------------------------------------------------------------------ */
+
+function showBoot() {
+  $('boot')?.classList.remove('hidden');
+  $('pairScreen')?.classList.add('hidden');
+  $('bridgeScreen')?.classList.add('hidden');
+  $('app')?.classList.add('hidden');
+}
+
+function showBridge(message = '') {
+  $('boot')?.classList.add('hidden');
+  $('pairScreen')?.classList.add('hidden');
+  $('app')?.classList.add('hidden');
+  $('bridgeScreen')?.classList.remove('hidden');
+  const err = $('bridgeError');
+  if (err) {
+    err.textContent = message;
+    err.classList.toggle('hidden', !message);
+  }
+  if ($('bridgeUrl')) {
+    $('bridgeUrl').value = bridgeBase || '';
+    setTimeout(() => $('bridgeUrl')?.focus(), 80);
+  }
+}
+
+async function submitBridge(event) {
+  event.preventDefault();
+  const input = $('bridgeUrl');
+  const button = $('bridgeSubmit');
+  const err = $('bridgeError');
+  let base;
+  try {
+    base = normalizeBridgeUrl(input?.value);
+  } catch (e) {
+    err.textContent = e.message;
+    err.classList.remove('hidden');
+    return;
+  }
+  if (button) { button.disabled = true; button.textContent = 'Connecting…'; }
+  err.classList.add('hidden');
+  try {
+    let res;
+    try {
+      res = await fetch(`${base}/api/session`, { cache: 'no-store' });
+    } catch {
+      throw new Error('Could not reach the bridge. Check Wi-Fi, the PC bridge window, and install the RoomDeck certificate from the setup address shown in the bridge window in Chrome first.');
+    }
+    if (res.status !== 200 && res.status !== 401) throw new Error(`The bridge answered with HTTP ${res.status}. Check the address.`);
+    const changed = base !== bridgeBase;
+    bridgeBase = base;
+    try { localStorage.setItem(BRIDGE_KEY, base); } catch { /* ignore */ }
+    if (changed) clearToken();
+    input.value = '';
+    $('bridgeScreen')?.classList.add('hidden');
+    await bootAfterBridge();
+  } catch (e) {
+    err.textContent = e.message || 'Could not reach the bridge.';
+    err.classList.remove('hidden');
+  } finally {
+    if (button) { button.disabled = false; button.textContent = 'Connect'; }
+  }
+}
+
+async function bootAfterBridge() {
+  if (DESKTOP_APP) { showApp(); connectWS(); return; }
+  if (NATIVE_APP && !bridgeBase) { showBridge(); return; }
+  if (NATIVE_APP) { showApp(); connectWS(); return; }
+  if (!token) { showPair(); return; }
+  const status = await sessionStatus();
+  if (status === 'invalid') {
+    clearToken();
+    showPair('The pairing is no longer valid. Enter the code shown in the bridge window on the PC.');
+    return;
+  }
+  showApp();
+  connectWS();
+}
+
+function showPair(message = '') {
+  $('boot')?.classList.add('hidden');
+  $('pairScreen')?.classList.remove('hidden');
+  $('bridgeScreen')?.classList.add('hidden');
+  $('app')?.classList.add('hidden');
+  const err = $('pairError');
+  if (message) {
+    err.textContent = message;
+    err.classList.remove('hidden');
+  } else {
+    err.textContent = '';
+    err.classList.add('hidden');
+  }
+  setTimeout(() => $('pairCode')?.focus(), 80);
+}
+
+function showApp() {
+  $('boot')?.classList.add('hidden');
+  $('pairScreen')?.classList.add('hidden');
+  $('bridgeScreen')?.classList.add('hidden');
+  $('app')?.classList.remove('hidden');
+  setTab(currentTab, false);
+  render();
+  syncWakeLock();
+}
+
+async function submitPair(event) {
+  event.preventDefault();
+  const input = $('pairCode');
+  const button = $('pairSubmit');
+  const err = $('pairError');
+  const code = input.value.replace(/\D/g, '');
+  if (code.length !== 6) {
+    err.textContent = 'Enter all 6 digits.';
+    err.classList.remove('hidden');
+    return;
+  }
+  button.disabled = true;
+  button.textContent = 'Pairing…';
+  err.classList.add('hidden');
+  try {
+    const res = await fetch(apiUrl('/api/pair'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* ignore */ }
+    if (!res.ok || !data.token) throw new Error(data.error || `Pairing failed (HTTP ${res.status}).`);
+    storeToken(data.token);
+    input.value = '';
+    showApp();
+    connectWS();
+    toast('Phone paired.');
+  } catch (e) {
+    err.textContent = e.message || 'Could not reach the bridge.';
+    err.classList.remove('hidden');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Pair';
+  }
+}
+
+function forgetPhone() {
+  confirmModal('Forget this phone?', 'You will need the 6-digit pairing code from the PC again.', 'Forget').then((yes) => {
+    if (!yes) return;
+    try { ws?.close(); } catch { /* ignore */ }
+    ws = null;
+    clearToken();
+    closeSheet();
+    showPair('This phone was forgotten. Enter the pairing code to pair again.');
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Tabs / sheets / modal                                               */
+/* ------------------------------------------------------------------ */
+
+function setTab(tab, remember = true) {
+  if (!['pc', 'tv', 'onkyo'].includes(tab)) return;
+  currentTab = tab;
+  if (remember) { try { localStorage.setItem(TAB_KEY, tab); } catch { /* ignore */ } }
+  for (const panel of document.querySelectorAll('.panel')) panel.classList.toggle('active', panel.id === `panel-${tab}`);
+  for (const btn of document.querySelectorAll('.tab')) {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  }
+  $('main')?.scrollTo({ top: 0 });
+  haptic(5);
+}
+
+function openSheet(name, options = {}) {
+  if (!name) return;
+  openSheetName = name;
+  const backdrop = $('sheetBackdrop');
+  const title = $('sheetTitle');
+  const body = $('sheetBody');
+  const pc = state.pc || {};
+  const tv = state.tv || {};
+  const on = state.onkyo || {};
+  let heading = '';
+  let html = '';
+
+  if (name === 'keyboard') {
+    heading = 'PC keyboard';
+    html = `
+      <div class="field-row">
+        <input id="kbText" class="text-input" placeholder="Type text for the PC…" autocomplete="off" autocapitalize="sentences" enterkeyhint="send">
+        <button class="btn primary" type="button" data-action="kb-send">Send</button>
+      </div>
+      <p class="sheet-note">Text goes to whichever window is active on the PC. The phone keyboard stays open while you use the buttons below.</p>
+      <div class="section-label">Modifiers · tap one, then tap a key</div>
+      <div class="key-grid" id="modGrid">
+        ${['ctrl', 'alt', 'shift', 'win'].map((m) => `<button class="key-btn${stickyMods.has(m) ? ' is-active' : ''}" type="button" data-action="kb-mod" data-mod="${m}">${m === 'win' ? 'Win' : m[0].toUpperCase() + m.slice(1)}</button>`).join('')}
+      </div>
+      <div class="section-label">Keys</div>
+      <div class="key-grid">
+        <button class="key-btn" type="button" data-action="kb-key" data-key="escape">Esc</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="tab">Tab</button>
+        <button class="key-btn accent" type="button" data-action="kb-key" data-key="enter">Enter</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="backspace">Backspace</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="delete">Delete</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="up">↑</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="down">↓</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="left">←</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="right">→</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="home">Home</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="end">End</button>
+        <button class="key-btn" type="button" data-action="kb-key" data-key="space">Space</button>
+      </div>
+      <div class="section-label">Shortcuts</div>
+      <div class="key-grid">
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+c">Copy</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+v">Paste</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+x">Cut</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+z">Undo</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+a">Select all</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="alt+tab">Alt+Tab</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="win+d">Show desktop</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="win+e">Explorer</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+t">New tab</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+w">Close tab</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+f">Find</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="alt+f4">Close app</button>
+      </div>
+      <p class="sheet-note">The PC helper must be ready. Keys go to the active desktop window.</p>`;
+  } else if (name === 'media') {
+    heading = 'Media & volume';
+    html = `
+      <div class="section-label">Playback</div>
+      <div class="key-grid">
+        <button class="key-btn" type="button" data-action="pc-media" data-media="previous">⏮ Prev</button>
+        <button class="key-btn accent" type="button" data-action="pc-media" data-media="playpause">⏯ Play / Pause</button>
+        <button class="key-btn" type="button" data-action="pc-media" data-media="next">Next ⏭</button>
+        <button class="key-btn" type="button" data-action="pc-media" data-media="stop">⏹ Stop</button>
+      </div>
+      <div class="section-label">PC system volume</div>
+      <div class="key-grid three">
+        <button class="key-btn" type="button" data-action="pc-volume" data-direction="down">Vol −</button>
+        <button class="key-btn accent" type="button" data-action="pc-volume" data-direction="mute">Mute</button>
+        <button class="key-btn" type="button" data-action="pc-volume" data-direction="up">Vol +</button>
+      </div>
+      <div class="section-label">Browser & presentations</div>
+      <div class="key-grid">
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="alt+left">Back</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="alt+right">Forward</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="ctrl+r">Refresh</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="f11">Fullscreen</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="f5">Slides from start</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="shift+f5">From this slide</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="pagedown">Next slide / page</button>
+        <button class="key-btn" type="button" data-action="kb-combo" data-combo="pageup">Previous slide / page</button>
+      </div>
+      <p class="sheet-note">Media and volume keys go to the active PC app. Browser and slide shortcuts use the focused window.</p>`;
+  } else if (name === 'windows') {
+    heading = 'Windows & apps';
+    const launchers = state.catalogs?.launchers || FALLBACK_CATALOGS.launchers;
+    html = `
+      <div class="field-row">
+        <input id="urlInput" class="text-input" type="url" inputmode="url" placeholder="https://example.com" autocomplete="off" enterkeyhint="go">
+        <button class="btn primary" type="button" data-action="open-url">Open</button>
+      </div>
+      <p class="sheet-note">Opens the link in the PC's default browser.</p>
+      <div class="section-label">Open on the PC</div>
+      <div class="key-grid two">
+        ${Object.entries(launchers).map(([key, label]) => `<button class="key-btn" type="button" data-action="pc-launch" data-preset="${esc(key)}">${esc(label)}</button>`).join('')}
+      </div>
+      <div class="section-label">Open windows</div>
+      <button class="btn wide" type="button" data-action="pc-windows"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Show open windows</button>
+      <div id="windowList" class="window-list"></div>
+      <p class="sheet-note">Tap a window to bring it to the front. The PC helper must be ready.</p>`;
+  } else if (name === 'pc-power') {
+    heading = 'PC power';
+    html = `
+      <p class="sheet-note">These actions run on the PC. Lock, Sleep, Monitor off and Cancel need no confirmation. Restart and Shut down ask first and give you 6 seconds to cancel.</p>
+      <div class="key-grid two">
+        <button class="key-btn" type="button" data-action="pc-power" data-power="lock">Lock PC</button>
+        <button class="key-btn" type="button" data-action="pc-power" data-power="sleep">Sleep</button>
+        <button class="key-btn" type="button" data-action="pc-power" data-power="monitoroff">Monitor off</button>
+        <button class="key-btn" type="button" data-action="pc-power" data-power="cancel">Cancel shutdown</button>
+        <button class="key-btn danger" type="button" data-action="pc-power" data-power="restart">Restart…</button>
+        <button class="key-btn danger" type="button" data-action="pc-power" data-power="shutdown">Shut down…</button>
+      </div>`;
+  } else if (name === 'tv-extra') {
+    heading = 'TV colors & media';
+    const dis = tv.connected ? '' : ' disabled';
+    html = `
+      <div class="section-label">Color buttons</div>
+      <div class="key-grid">
+        <button class="key-btn" type="button" data-action="tv-key" data-key="red"${dis}>Red</button>
+        <button class="key-btn" type="button" data-action="tv-key" data-key="green"${dis}>Green</button>
+        <button class="key-btn" type="button" data-action="tv-key" data-key="yellow"${dis}>Yellow</button>
+        <button class="key-btn" type="button" data-action="tv-key" data-key="blue"${dis}>Blue</button>
+      </div>
+      <div class="section-label">Playback</div>
+      <div class="key-grid">
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="rewind"${dis}>⏪ Rewind</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="play"${dis}>▶ Play</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="pause"${dis}>⏸ Pause</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="ff"${dis}>⏩ Forward</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="stop"${dis}>⏹ Stop</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="record"${dis}>⏺ Record</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="media"${dis}>Media</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="hdmi"${dis}>HDMI</button>
+      </div>
+      <div class="section-label">More</div>
+      <div class="key-grid three">
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="tv"${dis}>TV</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="chlist"${dis}>Channel list</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="sleep"${dis}>Sleep</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="subtitle"${dis}>Subtitle</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="pip"${dis}>PIP</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="exit"${dis}>Exit</button>
+      </div>
+      <p class="sheet-note">Some buttons depend on what is on screen. The 2013 TV may ignore keys it does not know.</p>`;
+  } else if (name === 'tv-keypad') {
+    heading = 'TV keypad';
+    const dis = tv.connected ? '' : ' disabled';
+    html = `
+      <div class="key-grid three" style="gap:8px">
+        ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button class="key-btn" style="height:54px;font-size:17px" type="button" data-action="tv-key" data-key="digit${n}"${dis}>${n}</button>`).join('')}
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="chlist"${dis}>CH list</button>
+        <button class="key-btn" style="height:54px;font-size:17px" type="button" data-action="tv-key" data-key="digit0"${dis}>0</button>
+        <button class="key-btn" type="button" data-action="tv-key" data-key="enter"${dis}>OK</button>
+      </div>
+      <div class="section-label">Channel & return</div>
+      <div class="key-grid three">
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="chup"${dis}>CH +</button>
+        <button class="key-btn tv" type="button" data-action="tv-key" data-key="chdown"${dis}>CH −</button>
+        <button class="key-btn" type="button" data-action="tv-key" data-key="back"${dis}>Back</button>
+      </div>
+      <p class="sheet-note">On a channel screen, type the channel number with the number pad, then press OK.</p>`;
+  } else if (name === 'tv-apps') {
+    heading = 'TV apps & typing';
+    const modern = tv.connected && tv.activeProtocol === 'tizen';
+    html = `
+      <div class="section-label">Send text to the TV</div>
+      <div class="field-row">
+        <input id="tvText" class="text-input" placeholder="Text for the TV search box…" autocomplete="off" enterkeyhint="send"${modern ? '' : ' disabled'}>
+        <button class="btn primary" type="button" data-action="tv-text"${modern ? '' : ' disabled'}>Send</button>
+      </div>
+      <p class="sheet-note">${modern
+        ? 'Open a search or keyboard field on the TV first, then send text.'
+        : 'This 2013 Samsung TV does not accept typed text over the remote connection. Use the TV on-screen keyboard with the arrow keys and OK.'}</p>
+      <div class="section-label">Apps</div>
+      <div class="key-grid two">
+        ${(state.catalogs?.apps || FALLBACK_TV_APPS).map((app) => `<button class="key-btn" type="button" data-action="tv-app" data-app-id="${esc(app.id)}"${modern ? '' : ' disabled'}>${esc(app.label)}</button>`).join('')}
+      </div>
+      <p class="sheet-note">${modern
+        ? 'Opens the app directly on a Tizen TV (2016 and newer).'
+        : 'Direct app launch needs a Tizen TV. On this 2013 TV, press Home and open the app from Smart Hub with the arrow keys.'}</p>`;
+  } else if (name === 'onkyo-more') {
+    heading = 'Onkyo advanced';
+    html = `
+      <p class="sheet-note">Send any eISCP command: three command letters plus an optional value, for example <code>MVL32</code>, <code>DIM01</code> or <code>SLI10</code>. Commands are sent exactly as typed in upper case.</p>
+      <div class="field-row">
+        <input id="rawCommand" class="text-input" placeholder="e.g. DIM01" maxlength="16" autocapitalize="characters" autocomplete="off" spellcheck="false">
+        <button class="btn primary" type="button" data-action="onkyo-raw-send">Send</button>
+      </div>
+      <div class="section-label">Common codes</div>
+      <div class="key-grid three">
+        <button class="key-btn onkyo" type="button" data-action="onkyo-raw-fill" data-cmd="MVLQSTN">Query volume</button>
+        <button class="key-btn onkyo" type="button" data-action="onkyo-raw-fill" data-cmd="PWRQSTN">Query power</button>
+        <button class="key-btn onkyo" type="button" data-action="onkyo-raw-fill" data-cmd="SLIQSTN">Query input</button>
+        <button class="key-btn onkyo" type="button" data-action="onkyo-raw-fill" data-cmd="LMDQSTN">Query mode</button>
+        <button class="key-btn onkyo" type="button" data-action="onkyo-raw-fill" data-cmd="AMTQSTN">Query mute</button>
+        <button class="key-btn onkyo" type="button" data-action="onkyo-raw-fill" data-cmd="ZPWQSTN">Query Zone 2</button>
+      </div>
+      <p class="sheet-note">A wrong or unsupported command is ignored by the receiver. State comes back from the receiver's reply.</p>`;
+  } else if (name === 'settings') {
+    heading = 'Settings';
+    html = settingsTemplate();
+  } else if (name === 'logs') {
+    heading = 'Activity log';
+    unreadLogs = 0;
+    renderLogBadge();
+    html = `
+      <div class="btn-row" style="margin-top:0;margin-bottom:10px">
+        <button class="btn small" type="button" data-action="logs-refresh"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Refresh</button>
+        <button class="btn small ghost" type="button" data-action="logs-clear">Mark all read</button>
+      </div>
+      <div id="logList"></div>`;
+  } else {
+    return;
+  }
+
+  title.textContent = heading;
+  body.innerHTML = html;
+  backdrop.classList.remove('hidden');
+  backdrop.setAttribute('aria-hidden', 'false');
+  if (name === 'logs') {
+    renderLogsBody();
+    sendAction('logs.get', {}, { quiet: true }).then((data) => {
+      if (Array.isArray(data?.entries)) {
+        logEntries = data.entries.slice().reverse();
+        if (openSheetName === 'logs') renderLogsBody();
+      }
+    }).catch(() => {});
+  }
+  if (name === 'settings') {
+    syncSettingsLive();
+    renderDiscovery();
+    bindSettingsControls();
+    syncInstallArea();
+  }
+  if (name === 'keyboard') {
+    setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 120);
+  }
+  haptic(4);
+  void options;
+}
+
+function closeSheet() {
+  openSheetName = null;
+  const backdrop = $('sheetBackdrop');
+  backdrop.classList.add('hidden');
+  backdrop.setAttribute('aria-hidden', 'true');
+  $('sheetBody').innerHTML = '';
+  $('sheetTitle').textContent = '';
+}
+
+function confirmModal(title, text, confirmLabel = 'Confirm') {
+  return new Promise((resolve) => {
+    modalOpen = true;
+    $('modalTitle').textContent = title;
+    $('modalText').textContent = text;
+    $('modalConfirm').textContent = confirmLabel;
+    const backdrop = $('modalBackdrop');
+    backdrop.classList.remove('hidden');
+    backdrop.setAttribute('aria-hidden', 'false');
+    const finish = (value) => {
+      modalOpen = false;
+      backdrop.classList.add('hidden');
+      backdrop.setAttribute('aria-hidden', 'true');
+      $('modalConfirm').onclick = null;
+      $('modalCancel').onclick = null;
+      backdrop.onclick = null;
+      resolve(value);
+    };
+    $('modalConfirm').onclick = () => finish(true);
+    $('modalCancel').onclick = () => finish(false);
+    backdrop.onclick = (event) => { if (event.target === backdrop) finish(false); };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings templates                                                  */
+/* ------------------------------------------------------------------ */
+
+function options(list, current) {
+  return list.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(current) ? ' selected' : ''}>${esc(label)}</option>`).join('');
+}
+
+function statusChipMini(cls) { return `<i class="dot" style="background:${cls === 'online' ? 'var(--ok)' : cls === 'pending' ? 'var(--warn)' : cls === 'offline' ? '#b9534b' : '#55555e'}"></i>`; }
+
+function settingsTemplate() {
+  const c = state.config;
+  const u = state.update || {};
+  const tv = c.devices.tv;
+  const onkyo = c.devices.onkyo;
+  const ui = c.ui;
+  return `
+    <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-mouse"/></svg>PC · ${esc(c.devices.pc.name)}</h3>
+      <div class="status-line"><span>Helper</span><span id="setPcStatus">—</span></div>
+      <div class="status-line"><span>Remote Mouse app</span><span id="setRemoteMouse">—</span></div>
+      <div class="form-grid">
+        <div class="field full"><label for="setPcName">PC name on Tab 1</label><input id="setPcName" class="input" maxlength="80" value="${esc(c.devices.pc.name)}"></div>
+      </div>
+      <p class="card-sub">Tab 1 uses the built-in Windows helper for mouse, keyboard, media, apps and power. If Remote Mouse is running, RoomDeck only detects it and shows its status.</p>
+    </div>
+
+    <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-tv"/></svg>TV · ${esc(tv.name)}</h3>
+      <div class="status-line"><span>Connection</span><span id="setTvStatus">—</span></div>
+      <div class="form-grid">
+        <div class="field full"><label for="setTvHost">TV IP address (One Connect Box)</label><input id="setTvHost" class="input" inputmode="decimal" placeholder="192.168.1.50" value="${esc(tv.host)}"></div>
+        <div class="field"><label for="setTvProtocol">Remote type</label><select id="setTvProtocol" class="input">${options([['auto', 'Auto-detect'], ['legacy', 'Legacy (2013 and older)'], ['tizen', 'Tizen (2016 and newer)']], tv.protocol)}</select></div>
+        <div class="field"><label for="setTvPort">Port (optional)</label><input id="setTvPort" class="input" inputmode="numeric" placeholder="auto" value="${tv.port ?? ''}"></div>
+        <div class="field full"><label for="setTvMac">TV MAC address for Wake-on-LAN (optional)</label><input id="setTvMac" class="input" placeholder="AA:BB:CC:DD:EE:FF" autocapitalize="characters" value="${esc(tv.mac)}"><span class="hint">The UA85S9AR needs Ethernet and a TV that supports Wake-on-LAN. Without a MAC, turn the TV on with its own remote.</span></div>
+      </div>
+    </div>
+
+    <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-audio"/></svg>Onkyo receiver</h3>
+      <div class="status-line"><span>Connection</span><span id="setOnkyoStatus">—</span></div>
+      <div class="form-grid">
+        <div class="field full"><label for="setOnkyoHost">Receiver IP address</label><input id="setOnkyoHost" class="input" inputmode="decimal" placeholder="192.168.1.60" value="${esc(onkyo.host)}"></div>
+        <div class="field"><label for="setOnkyoPort">eISCP port</label><input id="setOnkyoPort" class="input" inputmode="numeric" value="${esc(onkyo.port)}"></div>
+        <div class="field"><label for="setOnkyoVolMax">Volume scale</label><select id="setOnkyoVolMax" class="input">${options([['80', '0–80 (TX-NR626 default)'], ['100', '0–100']], onkyo.volumeMax)}</select></div>
+      </div>
+      <p class="card-sub">The receiver must be on Wi-Fi/Ethernet. Turn on <strong>Network Standby</strong> in its setup so it can wake from the app. If the Onkyo Remote app is connected, close it and wait a minute before RoomDeck connects.</p>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn" type="button" data-action="discover-start"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Find devices</button>
+      <button class="btn primary" type="button" data-action="settings-save" id="settingsSaveBtn"><svg class="icon tiny-icon"><use href="#i-check"/></svg>Save & reconnect</button>
+    </div>
+    <div id="discoveryResults"></div>
+
+    <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-moon"/></svg>OLED guard & touch</h3>
+      <div class="form-grid">
+        <div class="field"><label for="setAutoDim">Auto-dim</label><select id="setAutoDim" class="input">${options([['0', 'Never'], ['30', 'After 30 seconds'], ['60', 'After 1 minute'], ['120', 'After 2 minutes'], ['300', 'After 5 minutes']], ui.autoDimSeconds)}</select></div>
+        <div class="field"><label for="setDimLevel">Dim strength</label><select id="setDimLevel" class="input">${options([['60', '60% black'], ['75', '75% black'], ['85', '85% black']], ui.dimLevel)}</select></div>
+        <div class="field full"><label for="setPointerSpeed">Touchpad speed · <span id="setPointerSpeedVal">${Number(ui.pointerSpeed).toFixed(2)}×</span></label><input id="setPointerSpeed" type="range" min="0.4" max="2.5" step="0.05" value="${esc(ui.pointerSpeed)}"></div>
+      </div>
+      <label class="inline-toggle"><span>Keep screen awake<small>Uses the browser screen lock while RoomDeck is open.</small></span><input id="chkKeepAwake" class="switch" type="checkbox"${ui.keepAwake ? ' checked' : ''}></label>
+      <label class="inline-toggle"><span>Haptic feedback<small>Short taps only, when the phone supports it.</small></span><input id="chkHaptics" class="switch" type="checkbox"${ui.haptics ? ' checked' : ''}></label>
+      <p class="card-sub">The interface is pure black with muted controls. The clock drifts a few pixels each minute so it does not burn into the OLED panel.</p>
+      <div class="btn-row"><button class="btn small" type="button" data-action="dim-now"><svg class="icon tiny-icon"><use href="#i-moon"/></svg>Dim now</button></div>
+    </div>
+
+    <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-download"/></svg>${NATIVE_APP ? 'Android app & updates' : DESKTOP_APP ? 'Desktop app & updates' : 'Install & updates'}</h3>
+      <div id="installArea" class="card-sub"></div>
+      <div class="status-line" style="margin-top:8px"><span>${NATIVE_APP ? 'Android app' : DESKTOP_APP ? 'Desktop app' : 'Phone app'}</span><span id="setAppVersion">RoomDeck ${esc(state.version || '—')} · auto-update on</span></div>
+      <div class="status-line"><span>Bridge</span><span id="setUpdateStatus">—</span></div>
+      <div class="btn-row">
+        <button class="btn small" type="button" data-action="update-check"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Check for updates</button>
+        <span id="settingsUpdateAction"></span>
+      </div>
+      <label class="inline-toggle" style="margin-top:4px"><span>Automatically update bridge when idle<small>Checks the release feed at startup and every 6 hours. A git checkout pulls and restarts when no phone is connected.</small></span><input id="chkAutoUpdate" class="switch" type="checkbox"${ui.autoUpdate ? ' checked' : ''}></label>
+      <details style="margin-top:6px"><summary class="card-sub" style="cursor:pointer">Advanced · release feed URL</summary>
+        <div class="field" style="margin-top:7px"><label for="setFeedUrl">Update feed (https). Empty = default GitHub feed.</label><input id="setFeedUrl" class="input" type="url" inputmode="url" placeholder="https://api.github.com/repos/…/releases/latest" value="${esc(c.update?.feedUrl || '')}"></div>
+      </details>
+      <p class="card-sub">${NATIVE_APP
+        ? 'Install a newer APK to update this Android app. The bridge checks for a newer release and shows a banner.'
+        : DESKTOP_APP
+          ? 'This desktop app runs the bridge in its window. For a newer bridge, install a newer EXE, or use the update button when RoomDeck is a git checkout.'
+          : 'The phone app updates itself through its service worker. The bridge checks for a newer release and shows a banner. Installing the bridge update needs a clean git checkout of RoomDeck.'}</p>
+    </div>
+
+    <div class="setting-card">
+      <h3><svg class="icon"><use href="#i-activity"/></svg>This phone</h3>
+      <p class="card-sub">Only this phone (or the newest pairing) can send commands. The pairing code stays on the PC and is never sent to the phone.</p>
+      <div class="btn-row"><button class="btn small danger" type="button" data-action="forget-phone">Forget this phone</button></div>
+    </div>
+    <div style="height:6px"></div>`;
+}
+
+function syncSettingsLive() {
+  if (openSheetName !== 'settings') return;
+  const pc = state.pc || {};
+  const tv = state.tv || {};
+  const on = state.onkyo || {};
+  const u = state.update || {};
+  const setHtml = (id, html) => { const node = $(id); if (node) node.innerHTML = html; };
+  setHtml('setPcStatus', pc.ready ? `${statusChipMini('online')} Ready · ${esc(pc.host || 'this PC')}` : pc.available === false ? `${statusChipMini('offline')} Needs Windows` : `${statusChipMini(pc.lastError ? 'offline' : 'pending')} ${esc(pc.lastError || 'Starting…')}`);
+  setHtml('setRemoteMouse', pc.remoteMouse?.running ? `${statusChipMini('online')} Running${pc.remoteMouse.version ? ` · server ${esc(pc.remoteMouse.version)}` : ''}${pc.remoteMouse.authRequired ? ' · password on' : ''}` : 'Not running');
+  setHtml('setTvStatus', tv.connected ? `${statusChipMini('online')} Connected · ${tv.activeProtocol === 'legacy' ? '2013 remote' : 'Tizen remote'}` : tv.pairing ? `${statusChipMini('pending')} ${tv.activeProtocol === 'legacy' ? 'Choose Allow on the TV' : 'Approve RoomDeck on the TV'}` : tv.configured ? `${statusChipMini('pending')} ${esc(tv.lastError || 'Connecting…')}` : 'Not set');
+  setHtml('setOnkyoStatus', on.connected ? `${statusChipMini('online')} Connected${on.model ? ` · ${esc(on.model)}` : ''}` : on.configured ? `${statusChipMini(on.lastError ? 'offline' : 'pending')} ${esc(on.lastError || 'Connecting…')}` : 'Not set');
+  setHtml('setUpdateStatus', u.applying ? 'Installing…' : u.appliedVersion ? `Installed ${esc(u.appliedVersion)} · restarting` : u.available ? `Update ${esc(u.latest)} available` : u.error ? `Check failed: ${esc(u.error)}` : u.checkedAt ? `Up to date · v${esc(u.current || state.version)}` : 'Not checked yet');
+  const action = $('settingsUpdateAction');
+  if (action) {
+    if (u.available && u.canApply && !u.applying) action.innerHTML = '<button class="btn small primary" type="button" data-action="update-apply">Install bridge update</button>';
+    else if (u.available && safeUrl(u.url)) action.innerHTML = '<button class="btn small" type="button" data-action="open-release">Open release page</button>';
+    else action.innerHTML = '';
+  }
+  if ($('setAppVersion')) $('setAppVersion').textContent = `RoomDeck ${state.version || '—'} · ${NATIVE_APP ? 'APK update' : DESKTOP_APP ? 'desktop build' : 'auto-update on'}`;
+}
+
+function syncInstallArea() {
+  const area = $('installArea');
+  if (!area) return;
+  if (DESKTOP_APP) {
+    area.innerHTML = 'RoomDeck Desktop is running the bridge inside this window. Phones on the same Wi-Fi can still connect to this PC.';
+    return;
+  }
+  if (NATIVE_APP) {
+    area.innerHTML = `Bridge: <code>${esc(bridgeBase)}</code><div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="change-bridge">Change bridge address</button></div>`;
+    return;
+  }
+  if (window.matchMedia('(display-mode: standalone)').matches) {
+    area.innerHTML = 'RoomDeck is installed on this phone.';
+    return;
+  }
+  if (deferredInstallPrompt) {
+    area.innerHTML = 'Install RoomDeck as an app for a full-screen, offline-ready remote. <div class="btn-row" style="margin-top:8px"><button class="btn small primary" type="button" data-action="install-app"><svg class="icon tiny-icon"><use href="#i-download"/></svg>Install RoomDeck</button></div>';
+    return;
+  }
+  area.innerHTML = `${installStatus ? `${esc(installStatus)}<br>` : ''}In Chrome, tap <strong>⋮</strong> and choose <strong>Install app</strong> (or <strong>Add to Home screen</strong>). The app needs HTTPS, so open it after installing the certificate.`;
+}
+
+function bindSettingsControls() {
+  const speed = $('setPointerSpeed');
+  const out = $('setPointerSpeedVal');
+  if (speed && out) {
+    speed.addEventListener('input', () => { out.textContent = `${Number(speed.value).toFixed(2)}×`; });
+  }
+}
+
+function renderDiscovery() {
+  const box = $('discoveryResults');
+  if (!box) return;
+  const d = state.discovery || {};
+  if (d.running) {
+    box.innerHTML = '<div class="result-row"><div><strong>Searching the local network…</strong><small>Looking for Samsung TVs and Onkyo receivers. This can take up to 8 seconds.</small></div></div>';
+    return;
+  }
+  if (d.error) {
+    box.innerHTML = `<div class="result-row"><div><strong>Search failed</strong><small>${esc(d.error)}</small></div></div>`;
+    return;
+  }
+  if (!d.scannedAt) { box.innerHTML = ''; return; }
+  if (!d.results?.length) {
+    box.innerHTML = '<div class="result-row"><div><strong>No TV or Onkyo found</strong><small>Check that the devices are on and on the same Wi-Fi. You can still type their IP addresses above.</small></div></div>';
+    return;
+  }
+  box.innerHTML = d.results.map((r) => `
+    <div class="result-row">
+      <div><strong>${esc(r.label)}</strong><small>${esc(r.detail || '')}${r.detail ? ' · ' : ''}${esc(r.host)}</small></div>
+      <button class="btn small" type="button" data-action="discovery-use" data-type="${esc(r.type)}" data-host="${esc(r.host)}" data-port="${esc(r.port || '')}" data-protocol="${esc(r.protocol || '')}">Use</button>
+    </div>`).join('');
+}
+
+function readSettingsForm() {
+  const val = (id) => ($(id) ? $(id).value.trim() : '');
+  const checked = (id) => Boolean($(id)?.checked);
+  return {
+    tv: { host: val('setTvHost'), protocol: val('setTvProtocol'), port: val('setTvPort') === '' ? '' : Number(val('setTvPort')), mac: val('setTvMac') },
+    onkyo: { host: val('setOnkyoHost'), port: Number(val('setOnkyoPort') || 0), volumeMax: Number(val('setOnkyoVolMax')) },
+    pc: { name: val('setPcName') },
+    ui: {
+      autoDimSeconds: Number(val('setAutoDim')),
+      dimLevel: Number(val('setDimLevel')),
+      pointerSpeed: Number(val('setPointerSpeed')),
+      keepAwake: checked('chkKeepAwake'),
+      haptics: checked('chkHaptics'),
+      autoUpdate: checked('chkAutoUpdate')
+    },
+    update: { feedUrl: val('setFeedUrl') }
+  };
+}
+
+async function saveSettings() {
+  const btn = $('settingsSaveBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  try {
+    const patch = readSettingsForm();
+    await sendAction('config.save', { patch });
+    toast('Saved. Reconnecting devices…');
+    haptic(8);
+  } catch { /* toast handled */ }
+  finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<svg class="icon tiny-icon"><use href="#i-check"/></svg>Save & reconnect'; }
+  }
+}
+
+function useDiscoveryResult(btn) {
+  const { type, host, port, protocol } = btn.dataset;
+  if (type === 'tv') {
+    if ($('setTvHost')) $('setTvHost').value = host;
+    if ($('setTvProtocol')) $('setTvProtocol').value = protocol;
+    if ($('setTvPort')) $('setTvPort').value = port;
+    toast('TV details filled. Tap Save & reconnect.');
+  } else if (type === 'onkyo') {
+    if ($('setOnkyoHost')) $('setOnkyoHost').value = host;
+    if ($('setOnkyoPort')) $('setOnkyoPort').value = port || '60128';
+    toast('Receiver details filled. Tap Save & reconnect.');
+  }
+  $('settingsSaveBtn')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+
+function setInputGrid(containerId, items, action, active, dataKey = 'code') {
+  const box = $(containerId);
+  if (!box) return;
+  const sig = items.map((i) => `${i.code}:${i.label}`).join('|');
+  if (box.dataset.sig !== sig) {
+    box.innerHTML = items.map((item) => `<button class="chip-btn" type="button" data-action="${action}" data-${dataKey}="${esc(item.code)}">${esc(item.label)}</button>`).join('');
+    box.dataset.sig = sig;
+  }
+  for (const btn of box.querySelectorAll('button')) btn.classList.toggle('is-active', btn.dataset[dataKey] === active);
+}
+
+function setButtonGrid(containerId, items, action, active) {
+  const box = $(containerId);
+  if (!box) return;
+  const sig = items.map((i) => `${i.code}:${i.label}`).join('|');
+  if (box.dataset.sig !== sig) {
+    box.innerHTML = items.map((item) => `<button class="input-btn" type="button" data-action="${action}" data-code="${esc(item.code)}">${esc(item.label)}</button>`).join('');
+    box.dataset.sig = sig;
+  }
+  for (const btn of box.querySelectorAll('button')) btn.classList.toggle('is-active', btn.dataset.code === active);
+}
+
+function renderPadState() {
+  const btn = $('dragBtn');
+  const label = $('padModeLabel');
+  const pad = $('touchpad');
+  if (btn) {
+    btn.classList.toggle('is-active', dragLock);
+    btn.setAttribute('aria-pressed', dragLock ? 'true' : 'false');
+  }
+  if (label) label.textContent = dragLock ? 'Holding left button · drag anywhere' : 'Touchpad';
+  if (pad && !dragLock) pad.classList.remove('dragging');
+}
+
+function renderLogBadge() {
+  const badge = $('logBadge');
+  if (!badge) return;
+  badge.textContent = unreadLogs > 99 ? '99+' : String(unreadLogs);
+  badge.classList.toggle('hidden', unreadLogs <= 0);
+}
+
+function renderLogsBody() {
+  const box = $('logList');
+  if (!box) return;
+  if (!logEntries.length) {
+    box.innerHTML = '<div class="empty-state">No activity yet. Errors and device messages will appear here.</div>';
+    return;
+  }
+  box.innerHTML = logEntries.map((entry) => `
+    <div class="log-row ${esc(entry.level)}">
+      <span class="log-time">${esc(new Date(entry.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }))}</span>
+      <div class="log-main"><div class="log-source">${esc(entry.source)}${entry.level === 'error' ? ' · error' : entry.level === 'warn' ? ' · warning' : ''}</div><div class="log-msg">${esc(entry.message)}</div></div>
+    </div>`).join('');
+}
+
+function renderBanners() {
+  const appBanner = $('appUpdateBanner');
+  if (appBanner) appBanner.classList.toggle('hidden', !appUpdateReady);
+  const bridgeBanner = $('bridgeUpdateBanner');
+  const u = state.update || {};
+  if (bridgeBanner) {
+    let show = false;
+    let text = '';
+    let actions = '';
+    if (u.applying) {
+      show = true; text = `Installing bridge update ${u.latest}…`;
+    } else if (u.appliedVersion) {
+      show = true; text = `Bridge updated to ${u.appliedVersion}. Restarting…`;
+    } else if (u.available) {
+      show = true; text = `Bridge update ${u.latest} is available`;
+      if (u.canApply) actions = '<button class="banner-btn" type="button" data-action="update-apply">Install</button>';
+      else if (safeUrl(u.url)) actions = '<button class="banner-btn" type="button" data-action="open-release">Details</button>';
+    }
+    bridgeBanner.classList.toggle('hidden', !show);
+    if (show) {
+      $('bridgeUpdateText').textContent = text;
+      $('bridgeUpdateActions').innerHTML = actions;
+    }
+  }
+  updateBannersWrap();
+  syncSettingsLive();
+}
+
+function render() {
+  const c = state.config;
+  const pc = state.pc || {};
+  const tv = state.tv || {};
+  const on = state.onkyo || {};
+  const u = state.update || {};
+  const tvCfg = c.devices.tv;
+  const tvHost = tvCfg.host;
+
+  // PC
+  const pcTitle = c.devices.pc.name || 'Windows PC';
+  if ($('pcTitle')) $('pcTitle').textContent = pcTitle;
+  if (pc.ready) setChip('pcChip', 'online', 'Ready');
+  else if (pc.available === false) setChip('pcChip', 'offline', 'Unavailable');
+  else if (pc.lastError) setChip('pcChip', 'offline', 'Helper error');
+  else setChip('pcChip', pc.lastError === null ? 'pending' : 'offline', 'Starting…');
+  if ($('pcMeta')) $('pcMeta').textContent = pc.ready ? `Built-in helper ready${pc.host ? ` · ${pc.host}` : ''}` : (pc.lastError || 'Starting PC helper…');
+  const rm = $('pcRemoteMouse');
+  if (rm) {
+    rm.classList.toggle('hidden', !pc.remoteMouse?.running);
+    if (pc.remoteMouse?.running) rm.textContent = `Remote Mouse ${pc.remoteMouse.version || ''} detected`;
+  }
+  renderPadState();
+
+  // TV
+  if ($('tvTitle')) $('tvTitle').innerHTML = `${esc(tvCfg.name)}${tvCfg.subtitle ? `<span>+ ${esc(tvCfg.subtitle)}</span>` : ''}`;
+  if (!tv.configured) setChip('tvChip', 'offline', 'Not set');
+  else if (tv.connected) setChip('tvChip', 'online', 'On');
+  else if (tv.pairing) setChip('tvChip', 'pending', tv.activeProtocol === 'legacy' ? 'Allow on TV' : 'Approve on TV');
+  else if (tv.lastError && /Checking how to reach/i.test(tv.lastError)) setChip('tvChip', 'pending', 'Detecting…');
+  else setChip('tvChip', 'offline', 'Off / unreachable');
+
+  if ($('tvMeta')) {
+    $('tvMeta').textContent = !tv.configured ? 'Remote not set up'
+      : tv.activeProtocol === 'legacy' ? `2013 Samsung remote · port ${tv.port}`
+      : tv.activeProtocol === 'tizen' ? `Tizen remote · port ${tv.port}`
+      : `Checking ${tvHost}…`;
+  }
+  if (!tv.configured) {
+    setNotice('tvNotice', `No TV is set yet. Enter the IP address of the One Connect Box in Settings. ${SETTINGS_BTN}`);
+  } else if (tv.pairing) {
+    setNotice('tvNotice', tv.activeProtocol === 'legacy'
+      ? 'Look at the TV. A connection request from <strong>RoomDeck</strong> is waiting. Choose <strong>Allow</strong> with the TV remote.'
+      : 'Look at the TV and choose <strong>Allow</strong> for RoomDeck. This is only needed once.');
+  } else if (!tv.connected && tv.lastError && !/Checking how to reach/i.test(tv.lastError)) {
+    setNotice('tvNotice', `${esc(tv.lastError)} ${tv.activeProtocol === 'legacy' || !tv.activeProtocol ? '' : 'If the TV is in standby, use Wake TV. '}${SETTINGS_BTN}`, true);
+  } else {
+    setNotice('tvNotice', '');
+  }
+  const powerBtn = $('tvPowerBtn');
+  if (powerBtn) {
+    powerBtn.classList.toggle('wake', !tv.connected && Boolean(tv.configured));
+    $('tvPowerLabel').textContent = !tv.configured ? 'Power' : tv.connected ? 'Turn off' : 'Wake TV';
+  }
+
+  // Onkyo
+  if ($('onkyoTitle')) $('onkyoTitle').textContent = on.model ? `Onkyo ${on.model}` : (c.devices.onkyo.name || 'Onkyo receiver');
+  if (!on.configured) setChip('onkyoChip', 'offline', 'Not set');
+  else if (on.connected) {
+    if (on.power === true) setChip('onkyoChip', 'online', 'On');
+    else if (on.power === false) setChip('onkyoChip', 'idle', 'Standby');
+    else setChip('onkyoChip', 'online', 'Connected');
+  } else if (on.lastError) setChip('onkyoChip', 'offline', 'Offline');
+  else setChip('onkyoChip', 'pending', 'Connecting…');
+
+  if (!on.configured) {
+    setNotice('onkyoNotice', `No receiver is set yet. Enter the Onkyo IP address in Settings, and turn on Network Standby on the receiver. ${SETTINGS_BTN}`);
+  } else if (!on.connected && on.lastError) {
+    setNotice('onkyoNotice', `${esc(on.lastError)} ${SETTINGS_BTN}`, true);
+  } else {
+    setNotice('onkyoNotice', '');
+  }
+
+  const volume = on.volume;
+  if (!onkyoDragging) {
+    const slider = $('onkyoSlider');
+    if (slider) {
+      const v = Number.isFinite(volume) ? Math.round(volume) : 40;
+      slider.value = String(v);
+      slider.disabled = !on.connected || on.power === false;
+    }
+    if ($('onkyoVol')) $('onkyoVol').textContent = Number.isFinite(volume) ? String(Math.round(volume)) : '--';
+  }
+  $('onkyoMutedTag')?.classList.toggle('hidden', on.muted !== true);
+  $('onkyoMuteBtn')?.classList.toggle('is-active', on.muted === true);
+  $('onkyoPowerBtn')?.classList.toggle('is-on', on.power === true);
+
+  const inputs = state.catalogs?.inputs || FALLBACK_CATALOGS.inputs;
+  const modes = state.catalogs?.listeningModes || FALLBACK_CATALOGS.listeningModes;
+  const zInputs = state.catalogs?.zone2Inputs || FALLBACK_CATALOGS.zone2Inputs;
+  setButtonGrid('onkyoInputs', inputs, 'onkyo-input', on.input);
+  setInputGrid('onkyoModes', modes, 'onkyo-mode', on.mode);
+  setInputGrid('zone2Inputs', zInputs, 'onkyo-zone2-input', on.zone2?.input);
+  if ($('onkyoInputName')) $('onkyoInputName').textContent = on.input ? (inputs.find((i) => i.code === on.input)?.label || `Input ${on.input}`) : '—';
+  if ($('onkyoModeName')) $('onkyoModeName').textContent = on.mode ? (modes.find((m) => m.code === on.mode)?.label || `Mode ${on.mode}`) : '—';
+
+  const z = on.zone2 || {};
+  if ($('zone2State')) $('zone2State').textContent = z.power === true ? `On · ${Number.isFinite(z.volume) ? `${Math.round(z.volume)}%` : 'volume —'}${z.muted ? ' · muted' : ''}` : z.power === false ? 'Standby' : 'Not checked';
+  if ($('zone2PowerBtn')) $('zone2PowerBtn').textContent = z.power === true ? 'Standby' : 'On';
+  if ($('zone2MuteBtn')) $('zone2MuteBtn').classList.toggle('is-active', z.muted === true);
+  if (!zone2Dragging) {
+    const zs = $('zone2Slider');
+    if (zs) {
+      zs.value = String(Number.isFinite(z.volume) ? Math.round(z.volume) : 40);
+      zs.disabled = !on.connected || z.power !== true;
+    }
+  }
+
+  renderBanners();
+  renderDiscovery();
+  if (openSheetName === 'onkyo-more') { /* leave the input alone */ }
+  void u;
+}
+
+/* ------------------------------------------------------------------ */
+/* PC touchpad                                                         */
+/* ------------------------------------------------------------------ */
+
+function initTouchpad() {
+  const pad = $('touchpad');
+  if (!pad) return;
+  const pointers = new Map();
+  let g = null;
+  const moveAcc = { x: 0, y: 0 };
+  const scrollAcc = { x: 0, y: 0 };
+  let raf = 0;
+  let lastTapAt = 0;
+
+  function flush() {
+    raf = 0;
+    const mx = Math.trunc(moveAcc.x);
+    const my = Math.trunc(moveAcc.y);
+    if (mx || my) {
+      moveAcc.x -= mx;
+      moveAcc.y -= my;
+      sendFire('pc.move', { dx: mx, dy: my });
+    }
+    if (Math.abs(scrollAcc.y) >= 8 || Math.abs(scrollAcc.x) >= 8) {
+      const sx = Math.round(scrollAcc.x);
+      const sy = Math.round(scrollAcc.y);
+      scrollAcc.x -= sx;
+      scrollAcc.y -= sy;
+      sendFire('pc.scroll', { dy: sy, dx: sx });
+    }
+  }
+  function scheduleFlush() {
+    if (!raf) raf = requestAnimationFrame(flush);
+  }
+  function centroid() {
+    let x = 0; let y = 0;
+    for (const p of pointers.values()) { x += p.x; y += p.y; }
+    const n = Math.max(1, pointers.size);
+    return { x: x / n, y: y / n };
+  }
+  function clickFlash() {
+    pad.classList.remove('tap-flash');
+    void pad.offsetWidth;
+    pad.classList.add('tap-flash');
+  }
+  function releaseTouchDrag() {
+    pad.classList.remove('dragging');
+    sendAction('pc.click', { button: 'left', click: 'up' }, { quiet: true }).catch(() => {});
+  }
+
+  pad.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    if (!state.pc?.ready) {
+      toast(state.pc?.lastError || 'PC helper is not ready yet.', true);
+      return;
+    }
+    try { pad.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 1) {
+      g = { start: performance.now(), max: 1, moved: 0, dragging: dragLock, longFired: false, scrollMode: false, timer: null };
+      if (!dragLock) {
+        g.timer = setTimeout(() => {
+          if (!g || pointers.size !== 1 || g.moved > 10 || g.dragging) return;
+          g.longFired = true;
+          g.dragging = true;
+          g.timer = null;
+          pad.classList.add('dragging');
+          sendAction('pc.click', { button: 'left', click: 'down' }, { quiet: true }).catch(() => {});
+          haptic(14);
+        }, 560);
+      }
+    } else if (g) {
+      g.max = Math.max(g.max, pointers.size);
+      if (g.timer) { clearTimeout(g.timer); g.timer = null; }
+    }
+  });
+
+  pad.addEventListener('pointermove', (event) => {
+    const prev = pointers.get(event.pointerId);
+    if (!prev) return;
+    event.preventDefault();
+    const cur = { x: event.clientX, y: event.clientY };
+    if (pointers.size === 1) {
+      const dx = cur.x - prev.x;
+      const dy = cur.y - prev.y;
+      pointers.set(event.pointerId, cur);
+      if (g) {
+        g.moved += Math.hypot(dx, dy);
+        const speed = 1.45 * (state.config?.ui?.pointerSpeed ?? 1);
+        moveAcc.x += dx * speed;
+        moveAcc.y += dy * speed;
+        scheduleFlush();
+      }
+      return;
+    }
+    const before = centroid();
+    pointers.set(event.pointerId, cur);
+    const after = centroid();
+    const dx = after.x - before.x;
+    const dy = after.y - before.y;
+    if (g) {
+      g.moved += Math.hypot(dx, dy) + 0.4;
+      g.scrollMode = true;
+    }
+    const speed = 0.86 * (state.config?.ui?.pointerSpeed ?? 1);
+    scrollAcc.x += dx * speed;
+    scrollAcc.y += dy * speed;
+    pad.classList.add('scrolling');
+    scheduleFlush();
+  });
+
+  function endPointer(event, cancelled) {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.delete(event.pointerId);
+    if (pointers.size > 0) return;
+    pad.classList.remove('scrolling');
+    if (!g) return;
+    if (g.timer) { clearTimeout(g.timer); g.timer = null; }
+    const duration = performance.now() - g.start;
+    if (g.dragging) {
+      if (!dragLock) releaseTouchDrag();
+    } else if (!cancelled && !dragLock && duration < 380 && g.moved < 12 && !g.scrollMode) {
+      if (g.max === 1) {
+        clickFlash();
+        sendAction('pc.click', { button: 'left', click: 'click' }, { quiet: true }).catch(() => {});
+        haptic(7);
+        lastTapAt = performance.now();
+      } else if (g.max === 2) {
+        clickFlash();
+        sendAction('pc.click', { button: 'right', click: 'click' }, { quiet: true }).catch(() => {});
+        haptic(10);
+      }
+    }
+    g = null;
+    void lastTapAt;
+  }
+  pad.addEventListener('pointerup', (event) => endPointer(event, false));
+  pad.addEventListener('pointercancel', (event) => endPointer(event, true));
+  pad.addEventListener('contextmenu', (event) => event.preventDefault());
+}
+
+async function toggleDrag() {
+  if (!state.pc?.ready) {
+    toast(state.pc?.lastError || 'PC helper is not ready yet.', true);
+    return;
+  }
+  try {
+    if (!dragLock) {
+      await sendAction('pc.click', { button: 'left', click: 'down' });
+      dragLock = true;
+      $('touchpad')?.classList.add('dragging');
+    } else {
+      await sendAction('pc.click', { button: 'left', click: 'up' });
+      dragLock = false;
+      $('touchpad')?.classList.remove('dragging');
+    }
+    haptic(9);
+    renderPadState();
+  } catch { /* toast handled */ }
+}
+
+function toggleMod(mod) {
+  if (stickyMods.has(mod)) stickyMods.delete(mod);
+  else stickyMods.add(mod);
+  const btn = document.querySelector(`[data-action="kb-mod"][data-mod="${mod}"]`);
+  btn?.classList.toggle('is-active', stickyMods.has(mod));
+  haptic(5);
+}
+
+async function sendKbKey(key) {
+  const combo = [...stickyMods, key].join('+');
+  const hadMods = stickyMods.size > 0;
+  stickyMods = new Set();
+  document.querySelectorAll('#modGrid .key-btn').forEach((b) => b.classList.remove('is-active'));
+  haptic(6);
+  try {
+    await sendAction('pc.key', { keys: combo });
+  } catch {
+    // The toast already explains the failure; keep the sheet open.
+    void hadMods;
+  }
+}
+
+async function sendKbText() {
+  const input = $('kbText');
+  if (!input) return;
+  const text = input.value;
+  if (!text) { input.focus(); return; }
+  try {
+    await sendAction('pc.text', { text }, { timeout: 14000 });
+    input.value = '';
+    input.focus({ preventScroll: true });
+    haptic(7);
+  } catch { /* toast handled */ }
+}
+
+async function openUrlFromSheet() {
+  const input = $('urlInput');
+  if (!input) return;
+  const url = input.value.trim();
+  if (!/^https?:\/\/[^\s<>"']{3,500}$/i.test(url)) {
+    toast('Enter a full link that starts with http:// or https://.', true);
+    return;
+  }
+  try {
+    await sendAction('pc.openUrl', { url });
+    input.value = '';
+    toast('Opening link on the PC…');
+  } catch { /* toast handled */ }
+}
+
+async function loadWindows() {
+  const box = $('windowList');
+  if (!box) return;
+  box.innerHTML = '<div class="empty-state">Reading open windows…</div>';
+  try {
+    const data = await sendAction('pc.windows');
+    const windows = Array.isArray(data?.windows) ? data.windows : [];
+    if (!windows.length) {
+      box.innerHTML = '<div class="empty-state">No open windows with titles.</div>';
+      return;
+    }
+    box.innerHTML = windows.map((title) => `<button class="result-row" type="button" style="width:100%;text-align:left" data-action="pc-window" data-title="${esc(title)}"><div><strong>${esc(title)}</strong><small>Tap to bring to front</small></div></button>`).join('');
+  } catch {
+    box.innerHTML = '<div class="empty-state">Could not read the open windows.</div>';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* TV + Onkyo handlers                                                 */
+/* ------------------------------------------------------------------ */
+
+async function tvPower() {
+  const tv = state.tv || {};
+  if (!tv.configured) {
+    openSheet('settings');
+    toast('Set the TV IP address first.');
+    return;
+  }
+  if (tv.connected) {
+    try { await sendAction('tv.key', { key: 'power' }); haptic(8); } catch { /* toast handled */ }
+    return;
+  }
+  if (!state.config.devices.tv.mac) {
+    toast('Add the TV MAC address in Settings to use Wake TV.', true);
+    openSheet('settings');
+    return;
+  }
+  try {
+    await sendAction('tv.wake');
+    toast('Wake signal sent. The TV must support Wake-on-LAN.');
+    haptic(8);
+  } catch { /* toast handled */ }
+}
+
+async function sendTvText() {
+  const input = $('tvText');
+  if (!input || input.disabled) return;
+  const text = input.value;
+  if (!text) { input.focus(); return; }
+  try {
+    await sendAction('tv.text', { text });
+    input.value = '';
+    input.focus({ preventScroll: true });
+    toast('Text sent to the TV.');
+  } catch { /* toast handled */ }
+}
+
+async function sendRawCommand() {
+  const input = $('rawCommand');
+  if (!input) return;
+  const cmd = input.value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{3}[A-Z0-9+\-]{0,12}$/.test(cmd)) {
+    toast('Use a command like MVL32 or DIM01 (3 letters + value, max 16 characters).', true);
+    return;
+  }
+  try {
+    await sendAction('onkyo.raw', { command: cmd });
+    input.value = '';
+    toast(`Sent ${cmd}.`);
+  } catch { /* toast handled */ }
+}
+
+/* ------------------------------------------------------------------ */
+/* Volume sliders                                                      */
+/* ------------------------------------------------------------------ */
+
+function queueVolume(kind, level) {
+  const isOnkyo = kind === 'onkyo';
+  const send = async () => {
+    try {
+      await sendAction(isOnkyo ? 'onkyo.volume' : 'onkyo.zone2.volume', { level }, { quiet: true });
+      setTimeout(() => {
+        if (isOnkyo) onkyoDragging = false; else zone2Dragging = false;
+      }, 260);
+    } catch {
+      if (isOnkyo) onkyoDragging = false; else zone2Dragging = false;
+    }
+  };
+  const key = isOnkyo ? 'lastOnkyoVolSend' : 'lastZone2VolSend';
+  const now = performance.now();
+  if (now - (queueVolume[key] || 0) > 130) {
+    queueVolume[key] = now;
+    void send();
+  } else {
+    const timerKey = isOnkyo ? 'onkyoVolTimer' : 'zone2VolTimer';
+    if (queueVolume[timerKey]) clearTimeout(queueVolume[timerKey]);
+    queueVolume[timerKey] = setTimeout(() => {
+      queueVolume[timerKey] = null;
+      queueVolume[key] = performance.now();
+      void send();
+    }, 140);
+  }
+}
+
+function initSliders() {
+  const slider = $('onkyoSlider');
+  slider?.addEventListener('input', () => {
+    onkyoDragging = true;
+    if ($('onkyoVol')) $('onkyoVol').textContent = slider.value;
+    queueVolume('onkyo', Number(slider.value));
+  });
+  slider?.addEventListener('change', () => {
+    onkyoDragging = true;
+    queueVolume('onkyo', Number(slider.value));
+    haptic(5);
+  });
+
+  const zs = $('zone2Slider');
+  zs?.addEventListener('input', () => {
+    zone2Dragging = true;
+    queueVolume('zone2', Number(zs.value));
+  });
+  zs?.addEventListener('change', () => {
+    zone2Dragging = true;
+    queueVolume('zone2', Number(zs.value));
+    haptic(5);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* OLED guard, wake lock, clock                                        */
+/* ------------------------------------------------------------------ */
+
+function updateClock() {
+  const now = new Date();
+  const text = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  if ($('dimClock')) $('dimClock').textContent = text;
+}
+
+function activateDim() {
+  if (dimmed) return;
+  dimmed = true;
+  lastDimShift = Date.now();
+  const overlay = $('dim');
+  overlay.style.setProperty('--dim-opacity', String((state.config?.ui?.dimLevel ?? 75) / 100));
+  overlay.classList.add('show');
+  overlay.setAttribute('aria-hidden', 'false');
+  applyDimShift();
+  updateClock();
+}
+
+function wakeFromDim() {
+  if (!dimmed) return;
+  dimmed = false;
+  const overlay = $('dim');
+  overlay.classList.remove('show');
+  overlay.setAttribute('aria-hidden', 'true');
+}
+
+function applyDimShift() {
+  const clock = $('dimClock');
+  if (!clock) return;
+  const shifts = [[0, 0], [18, -12], [-16, 14], [12, 18], [-18, -10], [4, 8]];
+  const [x, y] = shifts[Math.floor(Date.now() / 60000) % shifts.length];
+  clock.style.transform = `translate(${x}px, ${y}px)`;
+}
+
+function tickIdle() {
+  const now = performance.now();
+  const secs = state.config?.ui?.autoDimSeconds ?? 60;
+  if (appUpdateReady && !openSheetName && !modalOpen && !dimmed && activePointerCount === 0 && now - lastActivity > 8000) {
+    location.reload();
+    return;
+  }
+  if (secs > 0 && !dimmed && !modalOpen && now - lastActivity > secs * 1000) activateDim();
+  if (dimmed) {
+    updateClock();
+    applyDimShift();
+  }
+}
+
+let activePointerCount = 0;
+const FALLBACK_TV_APPS = FALLBACK_CATALOGS.apps;
+
+function noteActivity() {
+  lastActivity = performance.now();
+  if (dimmed) wakeFromDim();
+  const now = performance.now();
+  if (state.config?.ui?.keepAwake && now - lastWakeTry > 1500) {
+    lastWakeTry = now;
+    syncWakeLock();
+  }
+}
+
+async function syncWakeLock() {
+  if (!('wakeLock' in navigator)) return;
+  const want = Boolean(state.config?.ui?.keepAwake) && !document.hidden && !$('app')?.classList.contains('hidden');
+  if (want && !keepAwakeLock) {
+    try {
+      keepAwakeLock = await navigator.wakeLock.request('screen');
+      keepAwakeLock.addEventListener('release', () => { keepAwakeLock = null; });
+    } catch { keepAwakeLock = null; }
+  } else if (!want && keepAwakeLock) {
+    try { await keepAwakeLock.release(); } catch { /* ignore */ }
+    keepAwakeLock = null;
+  }
+}
+
+function initIdle() {
+  document.addEventListener('pointerdown', (event) => {
+    noteActivity();
+    if (event.pointerType !== 'mouse') activePointerCount += 1;
+  }, { capture: true, passive: true });
+  document.addEventListener('pointermove', () => { lastActivity = performance.now(); }, { capture: true, passive: true });
+  const endPointer = () => { if (activePointerCount > 0) activePointerCount -= 1; };
+  document.addEventListener('pointerup', endPointer, { capture: true, passive: true });
+  document.addEventListener('pointercancel', endPointer, { capture: true, passive: true });
+  document.addEventListener('keydown', noteActivity, { capture: true, passive: true });
+  document.addEventListener('wheel', noteActivity, { capture: true, passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { syncWakeLock(); registrationUpdate(); }
+  });
+  setInterval(tickIdle, 1000);
+  setInterval(updateClock, 1000);
+  updateClock();
+}
+
+/* ------------------------------------------------------------------ */
+/* Service worker + install prompt                                     */
+/* ------------------------------------------------------------------ */
+
+let swRegistration = null;
+function registrationUpdate() {
+  if (swRegistration) swRegistration.update().catch(() => {});
+}
+
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  swHadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swHadController) {
+      appUpdateReady = true;
+      renderBanners();
+    } else {
+      swHadController = true;
+    }
+  });
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((reg) => {
+    swRegistration = reg;
+    setInterval(() => reg.update().catch(() => {}), 15 * 60 * 1000);
+  }).catch(() => {});
+}
+
+function setupInstallPrompt() {
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    syncInstallArea();
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    installStatus = 'Installed. Open RoomDeck from your home screen or app drawer.';
+    syncInstallArea();
+    toast('RoomDeck installed.');
+  });
+}
+
+async function promptInstall() {
+  if (!deferredInstallPrompt) {
+    installStatus = 'Chrome did not offer the install prompt. Use the browser menu: ⋮ → Install app.';
+    syncInstallArea();
+    return;
+  }
+  const prompt = deferredInstallPrompt;
+  deferredInstallPrompt = null;
+  prompt.prompt();
+  try {
+    const choice = await prompt.userChoice;
+    installStatus = choice?.outcome === 'accepted' ? 'Installing RoomDeck…' : 'Install was dismissed. You can install later from the Chrome menu.';
+  } catch {
+    installStatus = 'Install was dismissed.';
+  }
+  syncInstallArea();
+}
+
+/* ------------------------------------------------------------------ */
+/* Click delegation                                                    */
+/* ------------------------------------------------------------------ */
+
+async function handleActionClick(target) {
+  const action = target.dataset.action;
+  if (!action) return;
+  switch (action) {
+    case 'tab': setTab(target.dataset.tab); break;
+    case 'open-sheet': openSheet(target.dataset.sheet); break;
+    case 'close-sheet': closeSheet(); break;
+    case 'reload-app': location.reload(); break;
+    case 'reconnect': retries = 0; connectWS(); break;
+
+    case 'pc-click': {
+      if (!state.pc?.ready) { toast(state.pc?.lastError || 'PC helper is not ready yet.', true); break; }
+      haptic(7);
+      sendAction('pc.click', { button: target.dataset.button || 'left', click: 'click' }).catch(() => {});
+      break;
+    }
+    case 'pc-drag': await toggleDrag(); break;
+    case 'kb-mod':
+      toggleMod(target.dataset.mod);
+      setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 0);
+      break;
+    case 'kb-key':
+      await sendKbKey(target.dataset.key);
+      setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 0);
+      break;
+    case 'kb-combo':
+      haptic(6);
+      sendAction('pc.key', { keys: target.dataset.combo }).catch(() => {});
+      setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 0);
+      break;
+    case 'kb-send': await sendKbText(); break;
+    case 'pc-media':
+      haptic(6);
+      sendAction('pc.media', { media: target.dataset.media }).catch(() => {});
+      break;
+    case 'pc-volume':
+      haptic(6);
+      sendAction('pc.volume', { direction: target.dataset.direction }).catch(() => {});
+      break;
+    case 'pc-launch':
+      sendAction('pc.launch', { preset: target.dataset.preset }).then(() => { haptic(7); }).catch(() => {});
+      break;
+    case 'open-url': await openUrlFromSheet(); break;
+    case 'pc-windows': await loadWindows(); break;
+    case 'pc-window':
+      sendAction('pc.window', { title: target.dataset.title }).then(() => toast('Switched window.')).catch(() => {});
+      break;
+    case 'pc-power': {
+      const power = target.dataset.power;
+      if (power === 'shutdown' || power === 'restart') {
+        const yes = await confirmModal(power === 'shutdown' ? 'Shut down the PC?' : 'Restart the PC?', 'The PC will close its apps and ' + (power === 'shutdown' ? 'turn off' : 'restart') + ' in 6 seconds. You can press Cancel shutdown in that time.', power === 'shutdown' ? 'Shut down' : 'Restart');
+        if (!yes) break;
+      }
+      sendAction('pc.power', { power }).then(() => {
+        if (power === 'shutdown' || power === 'restart') toast(`${power === 'shutdown' ? 'Shutdown' : 'Restart'} scheduled. Use Cancel shutdown to stop it.`);
+        else if (power === 'sleep') toast('PC is going to sleep.');
+        else if (power === 'lock') toast('PC locked.');
+      }).catch(() => {});
+      break;
+    }
+
+    case 'tv-key': {
+      if (!state.tv?.connected) {
+        toast(state.tv?.configured ? 'TV is not connected. Use Wake TV or check Settings.' : 'Set the TV IP address in Settings first.', true);
+        break;
+      }
+      haptic(6);
+      sendAction('tv.key', { key: target.dataset.key }).catch(() => {});
+      break;
+    }
+    case 'tv-power': await tvPower(); break;
+    case 'tv-reconnect':
+      sendAction('tv.reconnect').then(() => toast(state.tv?.configured ? 'Reconnecting to the TV…' : 'Set the TV IP address first.')).catch(() => {});
+      break;
+    case 'tv-app':
+      if (!state.tv?.connected || state.tv?.activeProtocol !== 'tizen') { toast('Direct app launch needs a connected Tizen TV.', true); break; }
+      sendAction('tv.app', { appId: target.dataset.appId }).then(() => { haptic(7); toast(`Opening ${target.textContent.trim()}…`); }).catch(() => {});
+      break;
+    case 'tv-text': await sendTvText(); break;
+
+    case 'onkyo-power':
+      if (!state.onkyo?.connected) { toast('The receiver is not connected. Check its IP and Network Standby.', true); break; }
+      sendAction('onkyo.power', { on: state.onkyo.power !== true }).then(() => haptic(8)).catch(() => {});
+      break;
+    case 'onkyo-volume-step':
+      if (!state.onkyo?.connected) { toast('The receiver is not connected.', true); break; }
+      sendAction('onkyo.volumeStep', { delta: Number(target.dataset.delta) }).catch(() => {});
+      break;
+    case 'onkyo-mute':
+      if (!state.onkyo?.connected) { toast('The receiver is not connected.', true); break; }
+      sendAction('onkyo.mute', {}).catch(() => {});
+      break;
+    case 'onkyo-refresh':
+      sendAction('onkyo.refresh').then(() => toast('Receiver state refreshed.')).catch(() => {});
+      break;
+    case 'onkyo-input':
+      sendAction('onkyo.input', { code: target.dataset.code }).catch(() => {});
+      break;
+    case 'onkyo-mode':
+      sendAction('onkyo.mode', { code: target.dataset.code }).catch(() => {});
+      break;
+    case 'onkyo-mode-step':
+      sendAction('onkyo.modeStep', { direction: target.dataset.direction }).catch(() => {});
+      break;
+    case 'onkyo-zone2-power':
+      if (!state.onkyo?.connected) { toast('The receiver is not connected.', true); break; }
+      sendAction('onkyo.zone2.power', { on: state.onkyo.zone2?.power !== true }).catch(() => {});
+      break;
+    case 'onkyo-zone2-step':
+      if (!state.onkyo?.connected) { toast('The receiver is not connected.', true); break; }
+      sendAction('onkyo.zone2.volume', { level: (state.onkyo.zone2?.volume ?? 40) + Number(target.dataset.delta) }).catch(() => {});
+      break;
+    case 'onkyo-zone2-mute':
+      if (!state.onkyo?.connected) { toast('The receiver is not connected.', true); break; }
+      sendAction('onkyo.zone2.mute', {}).catch(() => {});
+      break;
+    case 'onkyo-zone2-input':
+      sendAction('onkyo.zone2.input', { code: target.dataset.code }).catch(() => {});
+      break;
+    case 'onkyo-raw-fill': {
+      const input = $('rawCommand');
+      if (input) { input.value = target.dataset.cmd || ''; input.focus(); }
+      break;
+    }
+    case 'onkyo-raw-send': await sendRawCommand(); break;
+
+    case 'discover-start':
+      sendAction('discover.start').then(() => toast('Searching the local network…')).catch(() => {});
+      break;
+    case 'discovery-use': useDiscoveryResult(target); break;
+    case 'settings-save': await saveSettings(); break;
+
+    case 'install-app': await promptInstall(); break;
+    case 'dim-now':
+      closeSheet();
+      lastActivity = performance.now() - 999999;
+      activateDim();
+      break;
+    case 'forget-phone': forgetPhone(); break;
+    case 'change-bridge':
+      try { ws?.close(); } catch { /* ignore */ }
+      ws = null;
+      bridgeBase = '';
+      try { localStorage.removeItem(BRIDGE_KEY); } catch { /* ignore */ }
+      clearToken();
+      closeSheet();
+      showBridge();
+      break;
+
+    case 'update-check':
+      sendAction('update.check', {}, { timeout: 15000 }).then(() => toast('Update check finished.')).catch(() => {});
+      break;
+    case 'update-apply': {
+      const yes = await confirmModal('Install bridge update?', `RoomDeck will pull version ${state.update?.latest || ''} and restart the bridge. The phone reconnects automatically if the bridge is launched from start.bat.`, 'Install & restart');
+      if (!yes) break;
+      sendAction('update.apply', {}, { timeout: 45000 }).then(() => toast('Update installed. Restarting the bridge…')).catch(() => {});
+      break;
+    }
+    case 'open-release': {
+      const url = safeUrl(state.update?.url);
+      if (url) window.open(url, '_blank', 'noopener');
+      else toast('No release page link is available.', true);
+      break;
+    }
+
+    case 'logs-refresh':
+      sendAction('logs.get', {}, { quiet: true }).then((data) => {
+        if (Array.isArray(data?.entries)) { logEntries = data.entries.slice().reverse(); renderLogsBody(); }
+      }).catch(() => {});
+      break;
+    case 'logs-clear':
+      unreadLogs = 0; renderLogBadge();
+      break;
+    default:
+      break;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Boot                                                                */
+/* ------------------------------------------------------------------ */
+
+async function boot() {
+  initTouchpad();
+  initSliders();
+  initIdle();
+  if (!NATIVE_APP && !DESKTOP_APP) registerServiceWorker();
+  setupInstallPrompt();
+
+  document.addEventListener('click', (event) => {
+    const target = event.target.closest?.('[data-action]');
+    if (!target) return;
+    // Disabled buttons do not dispatch clicks; keep them from running actions when styled manually.
+    if (target.disabled) return;
+    handleActionClick(target).catch((err) => toast(err?.message || 'Action failed.', true));
+  });
+  $('sheetBody')?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target.id === 'kbText') {
+      event.preventDefault();
+      sendKbText();
+    } else if (event.key === 'Enter' && event.target.id === 'urlInput') {
+      event.preventDefault();
+      openUrlFromSheet();
+    } else if (event.key === 'Enter' && (event.target.id === 'tvText' || event.target.id === 'rawCommand')) {
+      event.preventDefault();
+      if (event.target.id === 'tvText') sendTvText(); else sendRawCommand();
+    }
+  });
+  $('pairForm')?.addEventListener('submit', submitPair);
+  $('bridgeForm')?.addEventListener('submit', submitBridge);
+  $('pairCode')?.addEventListener('input', () => {
+    const input = $('pairCode');
+    input.value = input.value.replace(/\D/g, '').slice(0, 6);
+    $('pairError')?.classList.add('hidden');
+  });
+  $('sheetBackdrop')?.addEventListener('click', (event) => {
+    if (event.target === $('sheetBackdrop')) closeSheet();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      if (!$('modalBackdrop')?.classList.contains('hidden')) { $('modalCancel')?.click(); return; }
+      if (openSheetName) closeSheet();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (dragLock && ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ action: 'pc.click', button: 'left', click: 'up' })); } catch { /* ignore */ }
+    }
+  });
+  window.addEventListener('beforeunload', () => {
+    if (dragLock && ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ action: 'pc.click', button: 'left', click: 'up' })); } catch { /* ignore */ }
+    }
+  });
+
+  await bootAfterBridge();
+}
+
+boot().catch((err) => {
+  console.error(err);
+  showBoot();
+  const bootEl = $('boot');
+  if (bootEl) bootEl.querySelector('span').textContent = `Could not start: ${err.message}`;
+});

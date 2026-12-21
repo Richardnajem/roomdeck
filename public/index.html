@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="RoomDeck">
+  <meta name="description" content="Local remote for your Acer Predator PC, Samsung UA85S9AR TV and Onkyo TX-NR626 receiver.">
+  <title>RoomDeck</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="icon-sprite" aria-hidden="true">
+  <symbol id="i-mouse" viewBox="0 0 24 24"><path d="M5 3.5l14.2 7.7-6.3 1.9-2 6.2z"/><path d="M13.2 13.5l5.3 5.3"/></symbol>
+  <symbol id="i-tv" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></symbol>
+  <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M4 12h3M11 12h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/><circle cx="9" cy="12" r="2"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.2-6 4 12 2.3-6H21"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M7.1 6.3a7.5 7.5 0 108.8 0"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11.5L12 4l8 7.5"/><path d="M6.5 10v9.5h11V10"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M10 6l-5 6 5 6"/><path d="M5 12h14"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.5M4.5 12h.5M4.5 17h.5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 14l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.5M11 10h.5M15 10h.5M7 14h10"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+  <symbol id="i-apps" viewBox="0 0 24 24"><circle cx="6" cy="6" r="1.5"/><circle cx="12" cy="6" r="1.5"/><circle cx="18" cy="6" r="1.5"/><circle cx="6" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18" cy="12" r="1.5"/><circle cx="6" cy="18" r="1.5"/><circle cx="12" cy="18" r="1.5"/><circle cx="18" cy="18" r="1.5"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19 14.5A8 8 0 019.5 5a8 8 0 109.5 9.5z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 6.2"/><path d="M20 5v6h-6"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M5 19.5h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/></symbol>
+</svg>
+
+<div id="boot" class="boot">
+  <div class="brand-mark big"></div>
+  <p>RoomDeck</p>
+  <span>Starting…</span>
+</div>
+
+<div id="bridgeScreen" class="pair-screen hidden">
+  <div class="pair-card bridge-card">
+    <div class="brand-mark big"></div>
+    <p class="eyebrow">RoomDeck for Android</p>
+    <h1>Connect to your PC</h1>
+    <p class="muted">Type the bridge address shown in the RoomDeck window on your PC. The phone and PC must be on the same Wi-Fi.</p>
+    <form id="bridgeForm" autocomplete="off">
+      <label class="sr-only" for="bridgeUrl">Bridge address</label>
+      <input id="bridgeUrl" class="text-input bridge-input" type="url" inputmode="url" placeholder="https://192.168.1.20:8443" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+      <button type="submit" id="bridgeSubmit" class="btn primary wide">Connect</button>
+    </form>
+    <p id="bridgeError" class="form-error hidden" role="alert"></p>
+    <p class="tiny">First time? Open <code>http://&lt;PC-IP&gt;:8080/</code> in Chrome on this phone and install the RoomDeck certificate. Then come back and connect.</p>
+  </div>
+</div>
+
+<div id="pairScreen" class="pair-screen hidden">
+  <div class="pair-card">
+    <div class="brand-mark big"></div>
+    <p class="eyebrow">RoomDeck</p>
+    <h1>Pair this phone</h1>
+    <p class="muted">Type the 6-digit code shown in the RoomDeck window on your PC.</p>
+    <form id="pairForm" autocomplete="off">
+      <label class="sr-only" for="pairCode">Pairing code</label>
+      <input id="pairCode" class="code-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="••••••" autocomplete="one-time-code" enterkeyhint="done">
+      <button type="submit" id="pairSubmit" class="btn primary wide">Pair</button>
+    </form>
+    <p id="pairError" class="form-error hidden" role="alert"></p>
+    <p class="tiny">The code is printed in the bridge window on the PC. Run <code>npm run new-code</code> there to replace it.</p>
+  </div>
+</div>
+
+<div id="app" class="app hidden">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark"></span>
+      <span class="brand-name">RoomDeck</span>
+    </div>
+    <div class="top-actions">
+      <button id="connBtn" class="status-pill" type="button" aria-label="Bridge connection" data-action="open-sheet" data-sheet="logs">
+        <i id="connDot" class="dot"></i><span id="connLabel">Connecting</span>
+      </button>
+      <button id="logBtn" class="icon-btn badge-wrap" type="button" aria-label="Activity log" data-action="open-sheet" data-sheet="logs">
+        <svg class="icon"><use href="#i-activity"/></svg><b id="logBadge" class="badge hidden">0</b>
+      </button>
+      <button id="settingsBtn" class="icon-btn" type="button" aria-label="Settings" data-action="open-sheet" data-sheet="settings">
+        <svg class="icon"><use href="#i-settings"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="banners">
+    <div id="appUpdateBanner" class="banner accent hidden">
+      <span id="appUpdateText">App update ready</span>
+      <button class="banner-btn" type="button" data-action="reload-app">Reload</button>
+    </div>
+    <div id="bridgeUpdateBanner" class="banner hidden">
+      <span id="bridgeUpdateText"></span>
+      <span class="banner-actions" id="bridgeUpdateActions"></span>
+    </div>
+    <div id="offlineBanner" class="banner warn hidden">
+      <span>Bridge offline. Reconnecting…</span>
+      <button class="banner-btn" type="button" data-action="reconnect">Retry</button>
+    </div>
+  </div>
+
+  <main id="main">
+    <!-- ============================ TAB 1: PC ============================ -->
+    <section id="panel-pc" class="panel active" role="tabpanel" aria-label="Remote Mouse">
+      <div class="device-head">
+        <div>
+          <p class="eyebrow">Tab 1 · Windows PC</p>
+          <h1 id="pcTitle">Acer Predator <span>Helios Neo 16S AI</span></h1>
+        </div>
+        <div class="chip" id="pcChip"><i class="dot"></i><span>Starting…</span></div>
+      </div>
+      <div class="meta-line"><span id="pcMeta">Built-in PC helper</span><span id="pcRemoteMouse" class="meta-accent hidden"></span></div>
+
+      <div id="touchpad" class="touchpad" aria-label="Touchpad. Swipe to move, tap to click, two fingers to scroll.">
+        <div class="pad-top"><span class="pad-led"></span><span id="padModeLabel">Touchpad</span></div>
+        <div class="pad-hints">
+          <span>Swipe to move</span>
+          <span>Tap = click</span>
+          <span>Two fingers = scroll</span>
+        </div>
+        <div class="pad-ripple" id="padRipple"></div>
+      </div>
+
+      <div class="pad-actions">
+        <button class="btn pad-btn" type="button" data-action="pc-click" data-button="left">Left</button>
+        <button class="btn pad-btn" type="button" data-action="pc-click" data-button="right">Right</button>
+        <button class="btn pad-btn" type="button" id="dragBtn" data-action="pc-drag" aria-pressed="false">Hold</button>
+        <button class="btn pad-btn" type="button" data-action="pc-click" data-button="middle">Middle</button>
+      </div>
+
+      <div class="tool-grid">
+        <button class="tool" type="button" data-action="open-sheet" data-sheet="keyboard">
+          <svg class="icon"><use href="#i-keyboard"/></svg><strong>Keyboard</strong><small>Type & shortcuts</small>
+        </button>
+        <button class="tool" type="button" data-action="open-sheet" data-sheet="media">
+          <svg class="icon"><use href="#i-play"/></svg><strong>Media</strong><small>Volume & playback</small>
+        </button>
+        <button class="tool" type="button" data-action="open-sheet" data-sheet="windows">
+          <svg class="icon"><use href="#i-apps"/></svg><strong>Apps</strong><small>Windows & links</small>
+        </button>
+        <button class="tool" type="button" data-action="open-sheet" data-sheet="pc-power">
+          <svg class="icon"><use href="#i-power"/></svg><strong>Power</strong><small>Lock, sleep…</small>
+        </button>
+      </div>
+    </section>
+
+    <!-- ============================ TAB 2: TV ============================ -->
+    <section id="panel-tv" class="panel" role="tabpanel" aria-label="TV Remote">
+      <div class="device-head">
+        <div>
+          <p class="eyebrow">Tab 2 · Living room TV</p>
+          <h1 id="tvTitle">Samsung UA85S9AR <span id="tvSubtitle">+ One Connect Box</span></h1>
+        </div>
+        <div class="chip" id="tvChip"><i class="dot"></i><span>Not set</span></div>
+      </div>
+      <div class="meta-line">
+        <span id="tvMeta">Remote not set up</span>
+        <button class="link-btn" type="button" data-action="tv-reconnect">Reconnect</button>
+      </div>
+      <div id="tvNotice" class="notice hidden"></div>
+
+      <div class="tv-top-row">
+        <button class="pill-btn" type="button" id="tvPowerBtn" data-action="tv-power"><svg class="icon"><use href="#i-power"/></svg><span id="tvPowerLabel">Power</span></button>
+        <button class="pill-btn" type="button" data-action="tv-key" data-key="source"><svg class="icon"><use href="#i-grid"/></svg><span>Source</span></button>
+        <button class="pill-btn" type="button" data-action="tv-key" data-key="mute"><svg class="icon"><use href="#i-mute"/></svg><span>Mute</span></button>
+      </div>
+
+      <div class="tv-layout">
+        <div class="dpad" id="dpad" aria-label="TV navigation">
+          <button class="dpad-btn up" type="button" data-action="tv-key" data-key="up" aria-label="Up"><svg class="icon"><use href="#i-up"/></svg></button>
+          <button class="dpad-btn left" type="button" data-action="tv-key" data-key="left" aria-label="Left"><svg class="icon"><use href="#i-left"/></svg></button>
+          <button class="dpad-ok" type="button" data-action="tv-key" data-key="enter" aria-label="OK">OK</button>
+          <button class="dpad-btn right" type="button" data-action="tv-key" data-key="right" aria-label="Right"><svg class="icon"><use href="#i-right"/></svg></button>
+          <button class="dpad-btn down" type="button" data-action="tv-key" data-key="down" aria-label="Down"><svg class="icon"><use href="#i-down"/></svg></button>
+        </div>
+        <div class="rockers">
+          <div class="rocker volume">
+            <button type="button" data-action="tv-key" data-key="volup" aria-label="Volume up">+</button>
+            <span>VOL</span>
+            <button type="button" data-action="tv-key" data-key="voldown" aria-label="Volume down">−</button>
+          </div>
+          <div class="rocker channel">
+            <button type="button" data-action="tv-key" data-key="chup" aria-label="Channel up"><svg class="icon"><use href="#i-up"/></svg></button>
+            <span>CH</span>
+            <button type="button" data-action="tv-key" data-key="chdown" aria-label="Channel down"><svg class="icon"><use href="#i-down"/></svg></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tv-shortcuts">
+        <button class="shortcut" type="button" data-action="tv-key" data-key="home"><svg class="icon"><use href="#i-home"/></svg><span>Home</span></button>
+        <button class="shortcut" type="button" data-action="tv-key" data-key="back"><svg class="icon"><use href="#i-back"/></svg><span>Back</span></button>
+        <button class="shortcut" type="button" data-action="tv-key" data-key="menu"><svg class="icon"><use href="#i-menu"/></svg><span>Menu</span></button>
+        <button class="shortcut" type="button" data-action="tv-key" data-key="guide"><svg class="icon"><use href="#i-list"/></svg><span>Guide</span></button>
+        <button class="shortcut" type="button" data-action="tv-key" data-key="info"><svg class="icon"><use href="#i-info"/></svg><span>Info</span></button>
+        <button class="shortcut" type="button" data-action="tv-key" data-key="tools"><svg class="icon"><use href="#i-settings"/></svg><span>Tools</span></button>
+      </div>
+
+      <div class="tool-grid three">
+        <button class="tool" type="button" data-action="open-sheet" data-sheet="tv-extra">
+          <svg class="icon"><use href="#i-grid"/></svg><strong>Colors</strong><small>Media & colors</small>
+        </button>
+        <button class="tool" type="button" data-action="open-sheet" data-sheet="tv-keypad">
+          <svg class="icon"><use href="#i-keyboard"/></svg><strong>Keypad</strong><small>0–9 & pre-ch</small>
+        </button>
+        <button class="tool" type="button" data-action="open-sheet" data-sheet="tv-apps">
+          <svg class="icon"><use href="#i-apps"/></svg><strong>Apps</strong><small>Apps & typing</small>
+        </button>
+      </div>
+    </section>
+
+    <!-- ============================ TAB 3: ONKYO ============================ -->
+    <section id="panel-onkyo" class="panel" role="tabpanel" aria-label="Onkyo Remote">
+      <div class="device-head">
+        <div>
+          <p class="eyebrow">Tab 3 · AV receiver</p>
+          <h1 id="onkyoTitle">Onkyo TX-NR626</h1>
+        </div>
+        <div class="chip" id="onkyoChip"><i class="dot"></i><span>Not set</span></div>
+      </div>
+      <div id="onkyoNotice" class="notice hidden"></div>
+
+      <div class="card onkyo-hero">
+        <div class="vol-top">
+          <div>
+            <div class="label">Master volume</div>
+            <div class="vol-read"><span id="onkyoVol">--</span><span class="unit">%</span><span id="onkyoMutedTag" class="muted-tag hidden">MUTED</span></div>
+          </div>
+          <button id="onkyoPowerBtn" class="round-power" type="button" aria-label="Receiver power" data-action="onkyo-power">
+            <svg class="icon"><use href="#i-power"/></svg>
+          </button>
+        </div>
+        <div class="vol-slider-row">
+          <button class="step-btn" type="button" data-action="onkyo-volume-step" data-delta="-2" aria-label="Volume down">−</button>
+          <input id="onkyoSlider" type="range" min="0" max="100" step="1" value="40" aria-label="Master volume">
+          <button class="step-btn" type="button" data-action="onkyo-volume-step" data-delta="2" aria-label="Volume up">+</button>
+        </div>
+        <div class="hero-actions">
+          <button id="onkyoMuteBtn" class="soft-btn" type="button" data-action="onkyo-mute">Mute</button>
+          <button class="soft-btn" type="button" data-action="onkyo-refresh"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Refresh state</button>
+        </div>
+      </div>
+
+      <div class="section-head"><h2>Input</h2><span id="onkyoInputName">—</span></div>
+      <div id="onkyoInputs" class="input-grid"></div>
+
+      <div class="section-head">
+        <h2>Listening mode</h2>
+        <div class="mode-nav">
+          <button class="step-btn tiny" type="button" data-action="onkyo-mode-step" data-direction="down" aria-label="Previous listening mode">‹</button>
+          <span id="onkyoModeName">—</span>
+          <button class="step-btn tiny" type="button" data-action="onkyo-mode-step" data-direction="up" aria-label="Next listening mode">›</button>
+        </div>
+      </div>
+      <div id="onkyoModes" class="chip-scroll"></div>
+
+      <div class="card zone2">
+        <div class="zone-head">
+          <div><h2>Zone 2</h2><span id="zone2State">Not checked</span></div>
+          <button id="zone2PowerBtn" class="soft-btn" type="button" data-action="onkyo-zone2-power">On</button>
+        </div>
+        <div class="vol-slider-row small">
+          <button class="step-btn" type="button" data-action="onkyo-zone2-step" data-delta="-2" aria-label="Zone 2 volume down">−</button>
+          <input id="zone2Slider" type="range" min="0" max="100" step="1" value="40" aria-label="Zone 2 volume">
+          <button class="step-btn" type="button" data-action="onkyo-zone2-step" data-delta="2" aria-label="Zone 2 volume up">+</button>
+        </div>
+        <div class="zone-foot">
+          <button id="zone2MuteBtn" class="soft-btn" type="button" data-action="onkyo-zone2-mute">Mute</button>
+          <div id="zone2Inputs" class="chip-scroll"></div>
+        </div>
+      </div>
+
+      <button class="wide-link" type="button" data-action="open-sheet" data-sheet="onkyo-more">Advanced · raw eISCP command</button>
+    </section>
+  </main>
+
+  <aside class="sidebar">
+    <div class="side-brand">
+      <span class="brand-mark"></span>
+      <span class="side-brand-text"><strong>RoomDeck</strong><small>Home control</small></span>
+    </div>
+    <p class="side-label">Devices</p>
+    <nav class="tabbar" role="tablist" aria-label="Devices">
+      <button class="tab active" type="button" role="tab" data-action="tab" data-tab="pc" aria-selected="true">
+        <svg class="icon"><use href="#i-mouse"/></svg><span>Remote Mouse</span>
+      </button>
+      <button class="tab" type="button" role="tab" data-action="tab" data-tab="tv" aria-selected="false">
+        <svg class="icon"><use href="#i-tv"/></svg><span>TV Remote</span>
+      </button>
+      <button class="tab" type="button" role="tab" data-action="tab" data-tab="onkyo" aria-selected="false">
+        <svg class="icon"><use href="#i-audio"/></svg><span>Onkyo Remote</span>
+      </button>
+    </nav>
+    <div class="side-foot">
+      <span class="side-dot"></span>
+      <span>Local network<br><small>OLED-safe · no cloud</small></span>
+    </div>
+  </aside>
+</div>
+
+<div id="dim" class="dim" aria-hidden="true">
+  <div id="dimClock" class="dim-clock">--:--</div>
+  <div class="dim-hint">Tap to wake · OLED guard</div>
+</div>
+
+<div id="sheetBackdrop" class="sheet-backdrop hidden" aria-hidden="true">
+  <section id="sheet" class="sheet" role="dialog" aria-modal="true" aria-label="Controls">
+    <div class="sheet-head">
+      <h2 id="sheetTitle"></h2>
+      <button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+    <div id="sheetBody" class="sheet-body"></div>
+  </section>
+</div>
+
+<div id="modalBackdrop" class="modal-backdrop hidden" aria-hidden="true">
+  <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="modalTitle">
+    <h2 id="modalTitle"></h2>
+    <p id="modalText"></p>
+    <div class="modal-actions">
+      <button id="modalCancel" class="btn" type="button">Cancel</button>
+      <button id="modalConfirm" class="btn danger" type="button">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<noscript><div class="noscript">RoomDeck needs JavaScript. Turn it on in Chrome and reload this page.</div></noscript>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

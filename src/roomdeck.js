@@ -1,0 +1,497 @@
+import { EventEmitter } from 'node:events';
+import {
+  applyConfigPatch, publicConfig, saveConfig, readVersion
+} from './config.js';
+import { OnkyoClient, INPUTS, ZONE2_INPUTS, LISTENING_MODES } from './onkyo.js';
+import { SamsungController, TV_KEYS, TIZEN_APPS } from './samsung.js';
+import { PC_LAUNCHERS } from './pc.js';
+import { TokenStore } from './store.js';
+import { discoverDevices } from './discovery.js';
+import { DEFAULT_FEED_URL } from './updater.js';
+
+export const maxMessageBytes = 48 * 1024;
+
+const UPDATE_PLACEHOLDER = {
+  current: '0.0.0', latest: '0.0.0', available: false, url: '', notes: '', publishedAt: null,
+  checkedAt: null, error: null, configured: false, source: '', canApply: false, applying: false,
+  appliedVersion: null, note: ''
+};
+
+export class RoomDeck extends EventEmitter {
+  constructor({
+    cfg, dataDir, logger, version = readVersion(), components = {}, updater = null,
+    discoveryFn = discoverDevices, restart = null, autoApplyIdleMs = 4000, now = () => Date.now()
+  }) {
+    super();
+    this.cfg = cfg;
+    this.dataDir = dataDir;
+    this.logger = logger;
+    this.version = version;
+    this.updater = updater;
+    this.discoveryFn = discoveryFn;
+    this.restartCallback = restart;
+    this.autoApplyIdleMs = autoApplyIdleMs;
+    this.now = now;
+
+    const tokenStore = components.tokenStore || new TokenStore({ logger });
+    this.tokenStore = tokenStore;
+    this.pc = components.pc || null;
+    this.tv = components.tv || new SamsungController({
+      host: cfg.devices.tv.host,
+      protocol: cfg.devices.tv.protocol,
+      port: cfg.devices.tv.port,
+      mac: cfg.devices.tv.mac,
+      tokenStore,
+      logger
+    });
+    this.onkyo = components.onkyo || new OnkyoClient({
+      host: cfg.devices.onkyo.host,
+      port: cfg.devices.onkyo.port,
+      volumeMax: cfg.devices.onkyo.volumeMax,
+      logger
+    });
+
+    this.clients = new Map();
+    this.clientSeq = 0;
+    this.discovery = { running: false, results: [], error: null, scannedAt: null };
+    this.broadcastTimer = null;
+    this.autoApplyTimer = null;
+    this.restartTimer = null;
+    this.restarting = false;
+    this.autoApplyTried = false;
+    this.started = false;
+    this.subscriptions = [];
+  }
+
+  start() {
+    if (this.started) return;
+    this.started = true;
+    this.pc?.start?.();
+    this.tv.start?.();
+    this.onkyo.start?.();
+    const forward = (component) => {
+      if (!component || typeof component.on !== 'function') return;
+      const onState = () => this.scheduleBroadcast();
+      component.on('state', onState);
+      this.subscriptions.push(() => component.off?.('state', onState));
+    };
+    forward(this.pc);
+    forward(this.tv);
+    forward(this.onkyo);
+    if (this.updater) {
+      const onUpdate = () => {
+        this.scheduleBroadcast();
+        this._maybeAutoApply();
+      };
+      this.updater.on('state', onUpdate);
+      this.subscriptions.push(() => this.updater.off?.('state', onUpdate));
+      this.updater.start();
+    }
+    if (this.logger) {
+      const onEntry = (entry) => this._sendAll({ type: 'log', entry });
+      this.logger.on('entry', onEntry);
+      this.subscriptions.push(() => this.logger.off?.('entry', onEntry));
+    }
+    this.logger?.log('info', 'bridge', `RoomDeck ${this.version} bridge started.`);
+  }
+
+  stop() {
+    this.started = false;
+    for (const off of this.subscriptions) {
+      try { off(); } catch { /* ignore */ }
+    }
+    this.subscriptions = [];
+    if (this.broadcastTimer) clearTimeout(this.broadcastTimer);
+    if (this.autoApplyTimer) clearTimeout(this.autoApplyTimer);
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.broadcastTimer = null;
+    this.autoApplyTimer = null;
+    this.restartTimer = null;
+    this.updater?.stop?.();
+    this.pc?.stop?.();
+    this.tv.stop?.();
+    this.onkyo.stop?.();
+    for (const client of this.clients.values()) {
+      try { client.ws.close(1001, 'Bridge stopping'); } catch { /* ignore */ }
+    }
+    this.clients.clear();
+  }
+
+  snapshot() {
+    return {
+      type: 'state',
+      version: this.version,
+      now: new Date(this.now()).toISOString(),
+      config: publicConfig(this.cfg),
+      pc: this.pc?.snapshot?.() ?? null,
+      tv: this.tv.snapshot?.() ?? null,
+      onkyo: this.onkyo.snapshot?.() ?? null,
+      update: this.updater?.snapshot?.() ?? { ...UPDATE_PLACEHOLDER, current: this.version },
+      discovery: { ...this.discovery },
+      catalogs: {
+        inputs: INPUTS,
+        zone2Inputs: ZONE2_INPUTS,
+        listeningModes: LISTENING_MODES,
+        apps: TIZEN_APPS,
+        launchers: Object.fromEntries(Object.entries(PC_LAUNCHERS).map(([key, value]) => [key, value.label])),
+        tvKeyNames: Object.keys(TV_KEYS)
+      }
+    };
+  }
+
+  scheduleBroadcast() {
+    if (this.broadcastTimer) return;
+    this.broadcastTimer = setTimeout(() => {
+      this.broadcastTimer = null;
+      if (this.clients.size > 0) this.broadcastState();
+    }, 35);
+    this.broadcastTimer.unref?.();
+  }
+
+  broadcastState() {
+    this._sendAll(this.snapshot());
+  }
+
+  _sendAll(payload) {
+    if (this.clients.size === 0) return;
+    let text;
+    try { text = JSON.stringify(payload); } catch { return; }
+    for (const [ws] of this.clients) {
+      if (ws.readyState === 1) {
+        try { ws.send(text); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  addClient(ws, meta = {}) {
+    const id = ++this.clientSeq;
+    this.clients.set(ws, { id, ...meta, windowStart: this.now(), count: 0 });
+    ws.send(JSON.stringify(this.snapshot()));
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      const text = Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data).toString('utf8');
+      if (Buffer.byteLength(text) > maxMessageBytes) {
+        this._sendResult(ws, null, false, null, 'Message is too large.');
+        return;
+      }
+      this._onClientMessage(ws, text);
+    });
+    ws.on('close', () => {
+      this.clients.delete(ws);
+      this._maybeAutoApply();
+    });
+    ws.on('error', () => {
+      this.clients.delete(ws);
+    });
+  }
+
+  _allow(ws) {
+    const meta = this.clients.get(ws);
+    if (!meta) return false;
+    const now = this.now();
+    if (now - meta.windowStart >= 1000) {
+      meta.windowStart = now;
+      meta.count = 0;
+    }
+    meta.count += 1;
+    return meta.count <= 240;
+  }
+
+  _sendResult(ws, id, ok, data = null, error = null) {
+    if (id === undefined || id === null) return;
+    if (ws.readyState !== 1) return;
+    try {
+      ws.send(JSON.stringify(ok ? { type: 'result', id, ok: true, data } : { type: 'result', id, ok: false, error }));
+    } catch { /* ignore */ }
+  }
+
+  async _onClientMessage(ws, text) {
+    let msg;
+    try {
+      msg = JSON.parse(text);
+    } catch {
+      this._sendResult(ws, null, false, null, 'Message is not valid JSON.');
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+    const { id, action, ...payload } = msg;
+    if (!this._allow(ws)) {
+      this._sendResult(ws, id, false, null, 'Too many commands. Slow down.');
+      return;
+    }
+    try {
+      const data = await this.handleAction(action, payload, ws);
+      this._sendResult(ws, id, true, data === undefined ? null : data);
+    } catch (err) {
+      const message = err?.message || 'Command failed.';
+      if (id !== undefined) this._sendResult(ws, id, false, null, message);
+      else this.logger?.log('error', 'bridge', `${String(action)}: ${message}`);
+    }
+  }
+
+  async handleAction(action, p = {}, ws = null) {
+    if (typeof action !== 'string') throw new Error('Missing action.');
+    const require = (obj, name) => {
+      if (!obj || typeof obj !== 'object') throw new Error('The PC helper is not ready.');
+      if (typeof obj[name] !== 'function') throw new Error('This control is not available.');
+      return obj;
+    };
+
+    switch (action) {
+      case 'ping':
+        return { pong: true, now: new Date(this.now()).toISOString() };
+
+      case 'state.get':
+        return null; // The snapshot is sent by the caller through the state broadcast below.
+
+      case 'pc.move':
+        require(this.pc, 'move').move(p.dx, p.dy);
+        return {};
+
+      case 'pc.scroll':
+        require(this.pc, 'scroll').scroll(p.dy, p.dx);
+        return {};
+
+      case 'pc.click':
+        await require(this.pc, 'click').click(p.button || 'left', p.click || 'click');
+        return {};
+
+      case 'pc.key':
+        await require(this.pc, 'key').key(p.keys);
+        return {};
+
+      case 'pc.text':
+        await require(this.pc, 'text').text(p.text);
+        return {};
+
+      case 'pc.media':
+        await require(this.pc, 'media').media(p.media);
+        return {};
+
+      case 'pc.volume':
+        await require(this.pc, 'volume').volume(p.direction);
+        return {};
+
+      case 'pc.launch':
+        await require(this.pc, 'launch').launch(p.preset);
+        return {};
+
+      case 'pc.openUrl':
+        await require(this.pc, 'openUrl').openUrl(p.url);
+        return {};
+
+      case 'pc.windows':
+        return { windows: await require(this.pc, 'windows').windows() };
+
+      case 'pc.window':
+        await require(this.pc, 'switchWindow').switchWindow(p.title);
+        return {};
+
+      case 'pc.power':
+        await require(this.pc, 'power').power(p.power);
+        return {};
+
+      /* ---------------- Samsung TV ---------------- */
+
+      case 'tv.key': {
+        const key = String(p.key || '');
+        if (!TV_KEYS[key] && !/^KEY_[A-Z0-9_]+$/.test(key)) throw new Error('Unknown TV key.');
+        await this.tv.key(key);
+        return {};
+      }
+
+      case 'tv.text':
+        await this.tv.text(String(p.text ?? ''));
+        return {};
+
+      case 'tv.app': {
+        const appId = String(p.appId || '');
+        if (!TIZEN_APPS.some((app) => app.id === appId)) throw new Error('Unknown TV app.');
+        await this.tv.app(appId);
+        return {};
+      }
+
+      case 'tv.wake':
+        await this.tv.wake();
+        return {};
+
+      case 'tv.refresh':
+        await this.tv.refresh();
+        this.scheduleBroadcast();
+        return {};
+
+      case 'tv.reconnect':
+        this.tv.reconnect();
+        return {};
+
+      /* ---------------- Onkyo receiver ---------------- */
+
+      case 'onkyo.power':
+        this.onkyo.power(Boolean(p.on));
+        return {};
+
+      case 'onkyo.volume':
+        this.onkyo.setVolume(Number(p.level));
+        return {};
+
+      case 'onkyo.volumeStep':
+        this.onkyo.stepVolume(Number(p.delta) || 0);
+        return {};
+
+      case 'onkyo.mute':
+        this.onkyo.mute(typeof p.on === 'boolean' ? p.on : undefined);
+        return {};
+
+      case 'onkyo.input':
+        this.onkyo.setInput(String(p.code || ''));
+        return {};
+
+      case 'onkyo.mode':
+        this.onkyo.setMode(String(p.code || ''));
+        return {};
+
+      case 'onkyo.modeStep':
+        this.onkyo.stepMode(p.direction === 'down' ? 'down' : 'up');
+        return {};
+
+      case 'onkyo.zone2.power':
+        this.onkyo.zone2Power(Boolean(p.on));
+        return {};
+
+      case 'onkyo.zone2.volume':
+        this.onkyo.zone2Volume(Number(p.level));
+        return {};
+
+      case 'onkyo.zone2.mute':
+        this.onkyo.zone2Mute(typeof p.on === 'boolean' ? p.on : undefined);
+        return {};
+
+      case 'onkyo.zone2.input':
+        this.onkyo.zone2Input(String(p.code || ''));
+        return {};
+
+      case 'onkyo.raw':
+        this.onkyo.raw(p.command);
+        return {};
+
+      case 'onkyo.refresh':
+        this.onkyo.refresh();
+        return {};
+
+      /* ---------------- Settings, discovery, logs, updates ---------------- */
+
+      case 'config.save': {
+        const next = applyConfigPatch(this.cfg, p.patch || {});
+        const old = this.cfg;
+        this.cfg = next;
+        saveConfig(next, this.dataDir);
+        await this._applyConfig(old, next);
+        this.logger?.log('info', 'settings', 'Settings saved from the phone.');
+        this.broadcastState();
+        return { config: publicConfig(this.cfg) };
+      }
+
+      case 'discover.start': {
+        if (this.discovery.running) return { started: false };
+        this.discovery = { running: true, results: [], error: null, scannedAt: null };
+        this.broadcastState();
+        this._runDiscovery();
+        return { started: true };
+      }
+
+      case 'discovery.get':
+        return { discovery: { ...this.discovery } };
+
+      case 'logs.get':
+        return { entries: this.logger?.list?.() ?? [] };
+
+      case 'update.check': {
+        if (!this.updater) throw new Error('Update checker is not available.');
+        const state = await this.updater.check();
+        this.scheduleBroadcast();
+        return { update: state };
+      }
+
+      case 'update.apply': {
+        if (!this.updater) throw new Error('Update checker is not available.');
+        const result = await this.updater.apply();
+        this.broadcastState();
+        this._requestRestart(1400);
+        return result;
+      }
+
+      default:
+        throw new Error(`Unknown action: ${action}`);
+    }
+  }
+
+  async _applyConfig(oldCfg, next) {
+    const nextTv = next.devices.tv;
+    if (['host', 'protocol', 'port', 'mac'].some((key) => oldCfg.devices.tv[key] !== nextTv[key])) {
+      this.tv.configure({ host: nextTv.host, protocol: nextTv.protocol, port: nextTv.port, mac: nextTv.mac });
+    }
+    const nextOnkyo = next.devices.onkyo;
+    if (['host', 'port', 'volumeMax'].some((key) => oldCfg.devices.onkyo[key] !== nextOnkyo[key])) {
+      this.onkyo.configure({ host: nextOnkyo.host, port: nextOnkyo.port, volumeMax: nextOnkyo.volumeMax });
+    }
+    const feedChanged = oldCfg.update.feedUrl !== next.update.feedUrl;
+    if (this.updater && (feedChanged || (!oldCfg.ui.autoUpdate && next.ui.autoUpdate))) {
+      if (feedChanged) this.updater.feedUrl = next.update.feedUrl || process.env.ROOMDECK_UPDATE_URL || DEFAULT_FEED_URL;
+      this.updater.check();
+    }
+    if (this.updater) this.updater.autoApply = Boolean(next.ui.autoUpdate);
+    this._maybeAutoApply();
+  }
+
+  async _runDiscovery() {
+    try {
+      const results = await this.discoveryFn({});
+      this.discovery = {
+        running: false,
+        results: Array.isArray(results) ? results.slice(0, 40) : [],
+        error: null,
+        scannedAt: new Date(this.now()).toISOString()
+      };
+      this.logger?.log('info', 'discovery', `Network search finished: ${this.discovery.results.length} device(s) found.`);
+    } catch (err) {
+      this.discovery = {
+        running: false,
+        results: [],
+        error: err?.message || 'Network search failed.',
+        scannedAt: new Date(this.now()).toISOString()
+      };
+      this.logger?.log('error', 'discovery', `Network search failed: ${this.discovery.error}`);
+    }
+    this.broadcastState();
+  }
+
+  _maybeAutoApply() {
+    if (!this.updater || this.restarting || this.autoApplyTried) return;
+    const u = this.updater.snapshot();
+    if (!u.available || !u.canApply || !this.cfg.ui.autoUpdate || this.clients.size > 0) return;
+    if (this.autoApplyTimer) return;
+    this.autoApplyTimer = setTimeout(async () => {
+      this.autoApplyTimer = null;
+      const current = this.updater.snapshot();
+      if (this.restarting || this.autoApplyTried || this.clients.size > 0 || !current.available || !current.canApply || !this.cfg.ui.autoUpdate) return;
+      this.autoApplyTried = true;
+      try {
+        await this.updater.apply();
+        this._requestRestart(800);
+      } catch {
+        // The updater already logged the reason, and the phone keeps the manual button.
+      }
+    }, this.autoApplyIdleMs);
+    this.autoApplyTimer.unref?.();
+  }
+
+  _requestRestart(delayMs = 900) {
+    if (this.restarting) return;
+    this.restarting = true;
+    this._sendAll({ type: 'notice', message: 'Bridge updated. Restarting now…', restarting: true });
+    this.restartTimer = setTimeout(() => {
+      if (typeof this.restartCallback === 'function') this.restartCallback();
+    }, delayMs);
+    this.restartTimer.unref?.();
+  }
+}
