@@ -17,6 +17,16 @@ const UPDATE_PLACEHOLDER = {
   appliedVersion: null, note: ''
 };
 
+/** Static lists sent with every state snapshot; built once, never per message. */
+const CATALOGS = {
+  inputs: INPUTS,
+  zone2Inputs: ZONE2_INPUTS,
+  listeningModes: LISTENING_MODES,
+  apps: TIZEN_APPS,
+  launchers: Object.fromEntries(Object.entries(PC_LAUNCHERS).map(([key, value]) => [key, value.label])),
+  tvKeyNames: Object.keys(TV_KEYS)
+};
+
 export class RoomDeck extends EventEmitter {
   constructor({
     cfg, dataDir, logger, version = readVersion(), components = {}, updater = null,
@@ -253,14 +263,7 @@ export class RoomDeck extends EventEmitter {
       onkyo: this.onkyo.snapshot?.() ?? null,
       update: this.updater?.snapshot?.() ?? { ...UPDATE_PLACEHOLDER, current: this.version },
       discovery: { ...this.discovery },
-      catalogs: {
-        inputs: INPUTS,
-        zone2Inputs: ZONE2_INPUTS,
-        listeningModes: LISTENING_MODES,
-        apps: TIZEN_APPS,
-        launchers: Object.fromEntries(Object.entries(PC_LAUNCHERS).map(([key, value]) => [key, value.label])),
-        tvKeyNames: Object.keys(TV_KEYS)
-      }
+      catalogs: CATALOGS
     };
   }
 

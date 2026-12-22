@@ -198,6 +198,8 @@ function loadCachedState() {
   } catch { return null; }
 }
 let state = loadCachedState() || blankState();
+/** Signature of the last bridge state drawn, so an unchanged message skips the page work. */
+let lastStateSig = '';
 let offlineSearchTimer = null;
 let stateSaveTimer = null;
 function persistStateNow() {
@@ -634,6 +636,9 @@ function connectWS() {
 
 function handleMessage(msg) {
   if (msg.type === 'state') {
+    const sig = `${msg.version || ''}|${JSON.stringify(msg.config || {})}|${JSON.stringify(msg.pc || null)}|${JSON.stringify(msg.tv || null)}|${JSON.stringify(msg.onkyo || null)}|${JSON.stringify(msg.update || null)}|${JSON.stringify(msg.discovery || null)}`;
+    if (sig === lastStateSig) return;
+    lastStateSig = sig;
     const next = msg;
     const base = blankState();
     state = {
@@ -2922,8 +2927,8 @@ function initIdle() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { syncWakeLock(); registrationUpdate(); }
   });
-  setInterval(tickIdle, 1000);
-  setInterval(updateClock, 1000);
+  // One timer for idle, dim and the clock instead of two.
+  setInterval(() => { tickIdle(); updateClock(); }, 1000);
   updateClock();
 }
 
