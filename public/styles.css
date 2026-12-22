@@ -900,3 +900,114 @@ body[data-design="big"] .onkyo-remote-btn { height: 58px; font-size: 20px; }
 body[data-design="big"] .onkyo-remote-btn .icon { width: 24px; height: 24px; }
 body[data-design="big"] .onkyo-remote-row.small .onkyo-remote-btn { height: 48px; font-size: 13px; }
 body[data-design="big"] .media-vol-btn { height: 62px; }
+
+/* ------------------------------ media remote configurable sizes / buttons ------------------------------ */
+.widget-head-links { display: inline-flex; align-items: center; gap: 10px; }
+.section-hint { margin-left: 6px; font-size: 9.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: #6b6b76; }
+.media-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.media-grid .media-btn { height: 52px; border-radius: 15px; font-size: 15px; font-weight: 600; letter-spacing: .01em; padding: 0 4px; white-space: nowrap; }
+.media-grid .media-btn.play { height: 52px; font-size: 20px; }
+.media-grid .media-btn.sub { border-color: rgba(var(--pc-rgb), .4); color: #e3c48e; }
+.media-size-small .media-grid { grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.media-size-small .media-grid .media-btn { height: 38px; border-radius: 11px; font-size: 11.5px; }
+.media-size-small .media-grid .media-btn.play { height: 38px; font-size: 16px; }
+.media-size-small .widget-head { margin-bottom: 6px; }
+.media-size-medium .media-grid { grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.media-size-medium .media-grid .media-btn { height: 54px; font-size: 15px; }
+.media-size-large .media-grid { grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.media-size-large .media-grid .media-btn { height: 72px; border-radius: 19px; font-size: 19px; }
+.media-size-large .media-grid .media-btn.play { height: 82px; font-size: 26px; }
+.media-size-large .media-remote { padding: 14px 14px 16px; }
+.media-btn-info { min-width: 0; }
+.media-btn-row .order-btns { flex: none; }
+@media (min-width: 1000px) {
+  .media-size-large .media-grid { grid-template-columns: repeat(4, 1fr); }
+}
+
+/* ------------------------------ extra design swatches ------------------------------ */
+.design-swatch.sw-classic { background: linear-gradient(135deg, #14110a, #050505 60%, #1a1610); border-color: #2a2418; }
+.design-swatch.sw-forest { background: radial-gradient(circle at 30% 35%, #7fbf8a, #1d4a2e 55%, #04100a 90%); border-color: #1b3a28; }
+.design-swatch.sw-rose { background: radial-gradient(circle at 32% 35%, #f08fa3, #8c2f4a 55%, #16060c 90%); border-color: #3d1a26; }
+.design-swatch.sw-violet { background: radial-gradient(circle at 32% 35%, #b79cff, #4d3596 55%, #0b0716 90%); border-color: #2c2250; }
+.design-swatch.sw-amber { background: radial-gradient(circle at 32% 35%, #ffd27a, #a06a19 55%, #160e04 90%); border-color: #3f2c12; }
+
+/* ------------------------------ full-app themes: Forest / Rose / Violet / Amber ------------------------------ */
+body[data-design="forest"] {
+  --bg: #020503; --surface: #06100a; --surface-2: #08130c; --line: #12251a; --line-strong: #1d3a28;
+  --text: #cbdccf; --text-strong: #eaf5ec; --muted: #87a391; --dim: #5f7868;
+  --pc: #7fbf8a; --pc-rgb: 127, 191, 138; --tv: #4fb8a0; --tv-rgb: 79, 184, 160; --onkyo: #a5c97a; --onkyo-rgb: 165, 201, 122;
+}
+body[data-design="rose"] {
+  --bg: #060204; --surface: #10060b; --surface-2: #140810; --line: #2a1420; --line-strong: #3f1e30;
+  --text: #e0ccd5; --text-strong: #f8ecf1; --muted: #a88898; --dim: #7c5f6c;
+  --pc: #e88aa0; --pc-rgb: 232, 138, 160; --tv: #64b7c4; --tv-rgb: 100, 183, 196; --onkyo: #c58cd9; --onkyo-rgb: 197, 140, 217;
+}
+body[data-design="violet"] {
+  --bg: #030208; --surface: #0a0716; --surface-2: #0e0a1c; --line: #1e1834; --line-strong: #2d264e;
+  --text: #d4cfe6; --text-strong: #f0ecfc; --muted: #958eb5; --dim: #6c6688;
+  --pc: #b79cff; --pc-rgb: 183, 156, 255; --tv: #5cb8d8; --tv-rgb: 92, 184, 216; --onkyo: #e18ad0; --onkyo-rgb: 225, 138, 208;
+}
+body[data-design="amber"] {
+  --bg: #050301; --surface: #100b04; --surface-2: #150e05; --line: #2c2110; --line-strong: #43331a;
+  --text: #e2d6c0; --text-strong: #faf1e0; --muted: #a8957a; --dim: #7d6c56;
+  --pc: #f0b757; --pc-rgb: 240, 183, 87; --tv: #5ab5ad; --tv-rgb: 90, 181, 173; --onkyo: #d9956a; --onkyo-rgb: 217, 149, 106;
+}
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) {
+  background: var(--bg);
+}
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .app,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .panel { background: var(--bg); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .topbar { background: color-mix(in srgb, var(--bg) 94%, transparent); border-bottom-color: var(--line); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .tabbar { background: color-mix(in srgb, var(--bg) 97%, transparent); border-top-color: var(--line); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .sidebar { background: var(--surface); border-right-color: var(--line); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .sheet,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .modal,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .widget,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .tool,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .card,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .setting-card,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .result-row,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .zone2,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .checklist-card { background: var(--surface); border-color: var(--line); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .icon-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .pad-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .key-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .media-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .media-seek-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .media-vol-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .media-mini,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .pill-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .chip-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .input-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .soft-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .shortcut,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .status-item,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .dpad-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .rocker,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .onkyo-remote-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .onkyo-dpad-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .step-btn,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .tab-pick,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .design-card,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .day-chip,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .routine-chip,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .routine-step,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .text-input,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .input,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) select.input,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .code-input { background: var(--surface-2); border-color: var(--line); color: var(--text-strong); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .btn.primary { background: var(--pc); border-color: transparent; color: #0c0a06; }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .media-remote { background: radial-gradient(120% 130% at 0% 0%, rgba(var(--pc-rgb), .12), var(--surface) 62%); border-color: var(--line-strong); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .onkyo-widget { background: radial-gradient(120% 140% at 0% 0%, rgba(var(--onkyo-rgb), .14), var(--surface) 66%); border-color: var(--line-strong); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .onkyo-hero { background: radial-gradient(120% 130% at 100% 0%, rgba(var(--onkyo-rgb), .12) 0%, var(--surface) 72%); border-color: var(--line-strong); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .touchpad { background: radial-gradient(120% 120% at 50% 12%, color-mix(in srgb, var(--pc) 12%, var(--surface-2)) 0%, var(--bg) 52%, #000 100%); border-color: var(--line-strong); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .dpad { background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--tv) 9%, var(--surface-2)) 0%, var(--bg) 65%, #000 100%); border-color: var(--line); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .tab.active { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--text-strong); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .status-pill,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .chip { background: var(--surface-2); border-color: var(--line); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .media-btn.play,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .dpad-ok { background: rgba(var(--pc-rgb), .18); border-color: rgba(var(--pc-rgb), .66); color: var(--text-strong); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .round-power { border-color: rgba(var(--onkyo-rgb), .45); color: var(--onkyo); }
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .btn:active,
+body:is([data-design="forest"], [data-design="rose"], [data-design="violet"], [data-design="amber"]) .key-btn:active { background: var(--line); }

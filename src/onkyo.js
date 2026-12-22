@@ -154,6 +154,10 @@ export class OnkyoClient extends EventEmitter {
     this.logger = logger;
     this.reconnectMs = reconnectMs;
     this.state = onkyoState({ configured: Boolean(host), volumeMax });
+    this.rawVolume = null;
+    this.zone2RawVolume = null;
+    this.pendingMvl = null;
+    this.pendingZvl = null;
     this.socket = null;
     this.parser = new EiscpStreamParser();
     this.stopped = true;
@@ -186,6 +190,10 @@ export class OnkyoClient extends EventEmitter {
     if (!nextHost) {
       this._teardown();
       this.state = onkyoState({ configured: false, volumeMax: nextMax });
+      this.rawVolume = null;
+      this.zone2RawVolume = null;
+      this.pendingMvl = null;
+      this.pendingZvl = null;
       this._emit();
       return;
     }
@@ -335,7 +343,14 @@ export class OnkyoClient extends EventEmitter {
         if (upper === '00' || upper === '01') set('power', upper === '01');
         break;
       case 'MVL':
-        if (/^[0-9A-F]{2}$/.test(upper)) set('volume', decodeVolume(upper, this.volumeMax));
+        if (/^[0-9A-F]{2}$/.test(upper)) {
+          const raw = parseInt(upper, 16);
+          // Ignore a late echo of the old level while our new level is on its way to the receiver.
+          if (this.pendingMvl && Date.now() < this.pendingMvl.until && raw !== this.pendingMvl.raw) break;
+          if (this.pendingMvl && raw === this.pendingMvl.raw) this.pendingMvl = null;
+          this.rawVolume = raw;
+          set('volume', decodeVolume(upper, this.volumeMax));
+        }
         break;
       case 'AMT':
         if (upper === '00') set('muted', false);
@@ -352,7 +367,13 @@ export class OnkyoClient extends EventEmitter {
         if (upper === '00' || upper === '01') setZ('power', upper === '01');
         break;
       case 'ZVL':
-        if (/^[0-9A-F]{2}$/.test(upper)) setZ('volume', decodeVolume(upper, this.volumeMax));
+        if (/^[0-9A-F]{2}$/.test(upper)) {
+          const raw = parseInt(upper, 16);
+          if (this.pendingZvl && Date.now() < this.pendingZvl.until && raw !== this.pendingZvl.raw) break;
+          if (this.pendingZvl && raw === this.pendingZvl.raw) this.pendingZvl = null;
+          this.zone2RawVolume = raw;
+          setZ('volume', decodeVolume(upper, this.volumeMax));
+        }
         break;
       case 'ZMT':
         if (upper === '00') setZ('muted', false);
@@ -387,13 +408,33 @@ export class OnkyoClient extends EventEmitter {
     }, 1200).unref?.();
   }
 
-  setVolume(level) {
-    this.send(`MVL${encodeVolume(level, this.volumeMax)}`);
+  _rawFromPercent(percent) {
+    const pct = Math.max(0, Math.min(100, Number(percent)));
+    if (!Number.isFinite(pct)) return 0;
+    return Math.max(0, Math.min(this.volumeMax, Math.round((pct / 100) * this.volumeMax)));
   }
 
-  stepVolume(delta) {
-    const current = this.state.volume ?? 40;
-    this.setVolume(current + delta);
+  /** Set the receiver volume in raw steps (0..volumeMax). Updates the phone at once to avoid slider drift. */
+  setRawVolume(raw) {
+    const value = Math.max(0, Math.min(this.volumeMax, Math.round(raw)));
+    const hex = value.toString(16).toUpperCase().padStart(2, '0');
+    this.rawVolume = value;
+    this.pendingMvl = { raw: value, until: Date.now() + 1100 };
+    this.state.volume = decodeVolume(hex, this.volumeMax);
+    this.send(`MVL${hex}`);
+  }
+
+  setVolume(level) {
+    this.setRawVolume(this._rawFromPercent(level));
+  }
+
+  /** Move by delta percent, using the real raw step so repeated taps never drift. */
+  stepVolume(delta, limitPercent = 100) {
+    const cur = Number.isFinite(this.rawVolume) ? this.rawVolume : this._rawFromPercent(this.state.volume ?? 40);
+    const maxRaw = Math.min(this.volumeMax, this._rawFromPercent(limitPercent));
+    const step = Math.max(1, Math.round((Math.abs(Number(delta) || 0) / 100) * this.volumeMax));
+    const next = Math.max(0, Math.min(maxRaw, cur + Math.sign(Number(delta) || 0) * step));
+    this.setRawVolume(next);
   }
 
   mute(on) {
@@ -429,7 +470,12 @@ export class OnkyoClient extends EventEmitter {
   }
 
   zone2Volume(level) {
-    this.send(`ZVL${encodeVolume(level, this.volumeMax)}`);
+    const value = this._rawFromPercent(level);
+    const hex = value.toString(16).toUpperCase().padStart(2, '0');
+    this.zone2RawVolume = value;
+    this.pendingZvl = { raw: value, until: Date.now() + 1100 };
+    this.state.zone2.volume = decodeVolume(hex, this.volumeMax);
+    this.send(`ZVL${hex}`);
   }
 
   zone2Mute(on) {
@@ -449,6 +495,8 @@ export class OnkyoClient extends EventEmitter {
   }
 
   refresh() {
+    this.pendingMvl = null;
+    this.pendingZvl = null;
     if (!this.socket || !this.state.connected) {
       this._teardown();
       this.start();

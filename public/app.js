@@ -3,6 +3,7 @@ const TOKEN_KEY = 'roomdeck.token.v1';
 const TAB_KEY = 'roomdeck.tab.v1';
 const BRIDGE_KEY = 'roomdeck.bridge.v1';
 const STATE_KEY = 'roomdeck.state.v1';
+const PENDING_KEY = 'roomdeck.pendingConfig.v1';
 const NATIVE_APP = location.protocol === 'capacitor:' || location.origin === 'https://localhost';
 const DESKTOP_APP = new URLSearchParams(location.search).get('desktop') === '1';
 const URL_CODE = (() => {
@@ -46,7 +47,6 @@ function blankState() {
     config: {
       devices: {
         autoFind: true,
-        pc: { name: 'Acer Predator Helios Neo 16S AI' },
         tv: { name: 'Samsung UA85S9AR', subtitle: 'One Connect Box', host: '', protocol: 'auto', port: null, mac: '' },
         onkyo: { name: 'Onkyo TX-NR626', host: '', port: 60128, volumeMax: 80, volumeLimit: 100 },
         pc: { name: 'Acer Predator Helios Neo 16S AI', mac: '', apps: [] }
@@ -55,17 +55,17 @@ function blankState() {
         autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true, autoReconnect: true, design: 'classic',
         widgets: { status: true, routines: true, media: true, onkyo: true },
         widgetsByTab: {
-          pc: { status: true, routines: true, media: true, onkyo: false },
-          tv: { status: true, routines: true, media: false, onkyo: false },
-          onkyo: { status: true, routines: true, media: false, onkyo: true }
+          pc: { status: true, routines: true, media: true, onkyo: true },
+          tv: { status: true, routines: true, media: true, onkyo: true },
+          onkyo: { status: true, routines: true, media: true, onkyo: true }
         },
         widgetOrder: ['status', 'routines', 'media', 'onkyo'],
         widgetOrderByTab: {
-          pc: ['status', 'routines', 'media'],
-          tv: ['status', 'routines'],
-          onkyo: ['status', 'routines', 'onkyo']
+          pc: ['status', 'routines', 'media', 'onkyo'],
+          tv: ['status', 'routines', 'media', 'onkyo'],
+          onkyo: ['status', 'routines', 'media', 'onkyo']
         },
-        longPress: 'drag', checklistDone: false
+        longPress: 'drag', pixelShift: true, mediaSize: 'medium', mediaButtons: null, checklistDone: false
       },
       update: { feedUrl: '' },
       routines: [],
@@ -114,7 +114,7 @@ function wakePlugin() {
   return NATIVE_APP && window.Capacitor?.Plugins?.WakeOnLan ? window.Capacitor.Plugins.WakeOnLan : null;
 }
 
-async function probeBridge(base, timeoutMs = 5000, attempts = 2) {
+async function probeBridge(base, timeoutMs = 2500, attempts = 2) {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -150,7 +150,7 @@ async function discoverBridge() {
 
 function mergeUiConfig(baseUi, rawUi) {
   const ui = rawUi && typeof rawUi === 'object' ? rawUi : {};
-  const allowed = { pc: ['status', 'routines', 'media'], tv: ['status', 'routines'], onkyo: ['status', 'routines', 'onkyo'] };
+  const allowed = { pc: ['status', 'routines', 'media', 'onkyo'], tv: ['status', 'routines', 'media', 'onkyo'], onkyo: ['status', 'routines', 'media', 'onkyo'] };
   const merged = { ...baseUi, ...ui };
   merged.widgets = { ...baseUi.widgets, ...(ui.widgets && typeof ui.widgets === 'object' ? ui.widgets : {}) };
   const hasByTab = Boolean(ui.widgetsByTab && typeof ui.widgetsByTab === 'object');
@@ -185,22 +185,97 @@ function loadCachedState() {
       ...base, ...raw,
       config: {
         ...base.config, ...raw.config,
-        devices: { ...base.config.devices, ...(raw.config.devices || {}) },
+        devices: {
+          ...base.config.devices, ...(raw.config.devices || {}),
+          tv: { ...base.config.devices.tv, ...(raw.config.devices?.tv || {}) },
+          onkyo: { ...base.config.devices.onkyo, ...(raw.config.devices?.onkyo || {}) },
+          pc: { ...base.config.devices.pc, ...(raw.config.devices?.pc || {}) }
+        },
         ui: mergeUiConfig(base.config.ui, raw.config.ui)
-      }
+      },
+      routines: Array.isArray(raw.config.routines) ? raw.config.routines : []
     };
   } catch { return null; }
 }
-let state = (NATIVE_APP && loadCachedState()) || blankState();
+let state = loadCachedState() || blankState();
 let offlineSearchTimer = null;
 let stateSaveTimer = null;
+function persistStateNow() {
+  try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch { /* ignore */ }
+}
 function saveStateSoon() {
-  if (NATIVE_APP && !stateSaveTimer) {
-    stateSaveTimer = setTimeout(() => {
-      stateSaveTimer = null;
-      try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch { /* ignore */ }
-    }, 4000);
+  if (stateSaveTimer) return;
+  stateSaveTimer = setTimeout(() => {
+    stateSaveTimer = null;
+    persistStateNow();
+  }, 900);
+}
+
+/** Deep merge plain objects (used for local settings patches). */
+function deepMerge(base, patch) {
+  const out = base && typeof base === 'object' && !Array.isArray(base) ? { ...base } : {};
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return out;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] = deepMerge(out[key], value);
+    } else {
+      out[key] = value;
+    }
   }
+  return out;
+}
+
+/** Apply a settings patch on the phone at once, so settings and IP addresses are saved even with no bridge. */
+function applyLocalConfigPatch(patch) {
+  if (!patch || typeof patch !== 'object') return;
+  const c = state.config || (state.config = blankState().config);
+  c.devices = c.devices || {};
+  if (patch.autoFind !== undefined) c.devices.autoFind = Boolean(patch.autoFind);
+  for (const key of ['tv', 'onkyo', 'pc']) {
+    if (patch[key] && typeof patch[key] === 'object') c.devices[key] = { ...(c.devices[key] || {}), ...patch[key] };
+  }
+  if (patch.ui && typeof patch.ui === 'object') {
+    const merged = { ...(c.ui || {}), ...patch.ui };
+    if (patch.ui.widgets || patch.ui.widgetsByTab || patch.ui.widgetOrderByTab) {
+      const base = blankState().config.ui;
+      merged.widgets = { ...(c.ui?.widgets || base.widgets), ...(patch.ui.widgets || {}) };
+      merged.widgetsByTab = deepMerge(c.ui?.widgetsByTab || base.widgetsByTab, patch.ui.widgetsByTab || {});
+      merged.widgetOrderByTab = patch.ui.widgetOrderByTab
+        ? { ...(c.ui?.widgetOrderByTab || base.widgetOrderByTab), ...patch.ui.widgetOrderByTab }
+        : (c.ui?.widgetOrderByTab || base.widgetOrderByTab);
+    }
+    c.ui = mergeUiConfig(blankState().config.ui, merged);
+  }
+  if (patch.pc && patch.pc.apps) c.devices.pc = { ...(c.devices.pc || {}), apps: patch.pc.apps };
+  if (patch.routines !== undefined) c.routines = Array.isArray(patch.routines) ? patch.routines : (patch.routines?.routines || []);
+  if (patch.update && typeof patch.update === 'object') c.update = { ...(c.update || {}), ...patch.update };
+  persistStateNow();
+}
+
+function pendingPatches() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PENDING_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((p) => p && typeof p === 'object') : [];
+  } catch { return []; }
+}
+function queuePendingPatch(patch) {
+  const list = pendingPatches();
+  list.push(patch);
+  try { localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(-20))); } catch { /* ignore */ }
+}
+let flushingPending = false;
+async function flushPendingPatches() {
+  if (flushingPending || DESKTOP_APP) return;
+  const list = pendingPatches();
+  if (!list.length || !ws || ws.readyState !== WebSocket.OPEN) return;
+  flushingPending = true;
+  try {
+    const merged = list.reduce((acc, patch) => deepMerge(acc, patch), {});
+    await sendAction('config.save', { patch: merged }, { quiet: true });
+    try { localStorage.removeItem(PENDING_KEY); } catch { /* ignore */ }
+    toast('Saved phone settings sent to the bridge.');
+  } catch { /* keep them for the next reconnect */ }
+  finally { flushingPending = false; }
 }
 let ws = null;
 let token = localStorage.getItem(TOKEN_KEY) || '';
@@ -232,13 +307,67 @@ const DESIGNS = [
   ['glass', 'Glass', 'Frosted see-through cards with soft edges.'],
   ['ember', 'Ember', 'Warm orange ember glow on deep black.'],
   ['ocean', 'Ocean', 'Calm blue and teal tones with rounded controls.'],
-  ['mono', 'Mono', 'Plain, flat, high-contrast and simple.']
+  ['mono', 'Mono', 'Plain, flat, high-contrast and simple.'],
+  ['forest', 'Forest', 'Deep green and moss tones on black.'],
+  ['rose', 'Rose', 'Soft rose and berry glows on black.'],
+  ['violet', 'Violet', 'Rich violet and indigo tones.'],
+  ['amber', 'Amber', 'Golden amber light with warm dark cards.']
+];
+const DEFAULT_MEDIA_BUTTONS = [
+  { id: 'prev', label: '⏮', action: 'pc.media', payload: { media: 'previous' } },
+  { id: 'playpause', label: '⏯', action: 'pc.media', payload: { media: 'playpause' } },
+  { id: 'next', label: '⏭', action: 'pc.media', payload: { media: 'next' } },
+  { id: 'back10', label: '−10s', action: 'pc.key', payload: { keys: 'left' } },
+  { id: 'fwd10', label: '+10s', action: 'pc.key', payload: { keys: 'right' } },
+  { id: 'subtitle', label: 'CC', action: 'pc.key', payload: { keys: 'c' } },
+  { id: 'voldown', label: 'Vol −', action: 'pc.volume', payload: { direction: 'down' } },
+  { id: 'mute', label: 'Mute', action: 'pc.volume', payload: { direction: 'mute' } },
+  { id: 'volup', label: 'Vol +', action: 'pc.volume', payload: { direction: 'up' } },
+  { id: 'stop', label: '⏹', action: 'pc.media', payload: { media: 'stop' } }
+];
+const MEDIA_ACTION_PRESETS = [
+  ['media:playpause', 'Play / Pause'], ['media:next', 'Next track'], ['media:previous', 'Previous track'], ['media:stop', 'Stop'],
+  ['key:left', 'Back 10 seconds'], ['key:right', 'Forward 10 seconds'], ['key:c', 'Subtitle toggle (Stremio)'], ['key:s', 'Subtitle menu (Stremio)'],
+  ['key:f11', 'Fullscreen'], ['key:escape', 'Escape / Back'], ['key:alt+left', 'Browser back'], ['key:alt+right', 'Browser forward'],
+  ['volume:up', 'PC volume up'], ['volume:down', 'PC volume down'], ['volume:mute', 'PC mute'],
+  ['launch:stremio', 'Open Stremio'], ['launch:harbor', 'Open Harbor'], ['launch:browser', 'Open Browser'],
+  ['launch:notepad', 'Open Notepad'], ['keycustom', 'Custom key…']
+];
+const SUGGESTED_ROUTINES = [
+  { name: 'Movie night', steps: [
+    { action: 'onkyo.power', payload: { on: true }, delayMs: 700 },
+    { action: 'onkyo.input', payload: { code: '10' }, delayMs: 500 },
+    { action: 'onkyo.volume', payload: { level: 35 }, delayMs: 300 },
+    { action: 'tv.key', payload: { key: 'home' }, delayMs: 400 }
+  ] },
+  { name: 'Gaming', steps: [
+    { action: 'onkyo.power', payload: { on: true }, delayMs: 600 },
+    { action: 'onkyo.input', payload: { code: '05' }, delayMs: 400 },
+    { action: 'onkyo.volume', payload: { level: 45 }, delayMs: 300 }
+  ] },
+  { name: 'Music', steps: [
+    { action: 'onkyo.power', payload: { on: true }, delayMs: 600 },
+    { action: 'onkyo.input', payload: { code: '27' }, delayMs: 400 },
+    { action: 'onkyo.volume', payload: { level: 40 }, delayMs: 300 }
+  ] },
+  { name: 'Bedtime', steps: [
+    { action: 'pc.power', payload: { power: 'lock' }, delayMs: 300 },
+    { action: 'pc.power', payload: { power: 'monitoroff' }, delayMs: 400 },
+    { action: 'tv.key', payload: { key: 'power' }, delayMs: 500 },
+    { action: 'onkyo.power', payload: { on: false }, delayMs: 400 }
+  ] },
+  { name: 'Morning news', steps: [
+    { action: 'onkyo.power', payload: { on: true }, delayMs: 600 },
+    { action: 'onkyo.input', payload: { code: '01' }, delayMs: 400 },
+    { action: 'onkyo.volume', payload: { level: 25 }, delayMs: 300 },
+    { action: 'tv.key', payload: { key: 'power' }, delayMs: 400 }
+  ] }
 ];
 const WIDGET_TABS = {
   status: ['pc', 'tv', 'onkyo'],
   routines: ['pc', 'tv', 'onkyo'],
-  media: ['pc'],
-  onkyo: ['onkyo']
+  media: ['pc', 'tv', 'onkyo'],
+  onkyo: ['pc', 'tv', 'onkyo']
 };
 const TAB_NAMES = { pc: 'Remote Mouse', tv: 'TV Remote', onkyo: 'Onkyo Remote' };
 const WIDGET_IDS = Object.keys(WIDGET_TABS);
@@ -447,6 +576,8 @@ function connectWS() {
       }
       toast(`${queued.length} queued command${queued.length > 1 ? 's' : ''} sent.`);
     }
+    flushPendingPatches().catch(() => {});
+    if (apkUpdatePlugin() && Date.now() - lastApkCheck > 5 * 60 * 1000) checkAndroidUpdate().catch(() => {});
     if (staleDrag) {
       staleDrag = false;
       try { socket.send(JSON.stringify({ action: 'pc.click', button: 'left', click: 'up' })); } catch { /* ignore */ }
@@ -546,6 +677,17 @@ function handleMessage(msg) {
 
 function sendAction(action, payload = {}, { quiet = false, timeout = 9000 } = {}) {
   return new Promise((resolve, reject) => {
+    // Settings are saved on the phone at once. If the bridge is offline they are queued and sent on reconnect.
+    if (action === 'config.save' && payload.patch && typeof payload.patch === 'object' && !DESKTOP_APP) {
+      applyLocalConfigPatch(payload.patch);
+      try { render(); } catch { /* ignore */ }
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        if (!flushingPending) queuePendingPatch(payload.patch);
+        if (!quiet) toast('Saved on this phone. It will sync when the bridge connects.');
+        resolve(null);
+        return;
+      }
+    }
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       if (QUEUEABLE.has(action) && !DESKTOP_APP && token && offlineQueue.length < 12) {
         offlineQueue.push({ action, payload });
@@ -566,7 +708,21 @@ function sendAction(action, payload = {}, { quiet = false, timeout = 9000 } = {}
       reject(err);
     }, timeout);
     pending.set(id, {
-      resolve: (data) => { clearTimeout(timer); resolve(data); },
+      resolve: (data) => {
+        clearTimeout(timer);
+        if (action === 'config.save' && data?.config && typeof data.config === 'object') {
+          const base = blankState();
+          state.config = {
+            ...base.config, ...data.config,
+            devices: { ...base.config.devices, ...(data.config.devices || {}) },
+            ui: mergeUiConfig(base.config.ui, data.config.ui),
+            routines: structuredClone(data.config.routines || state.config?.routines || [])
+          };
+          persistStateNow();
+          try { render(); if (openSheetName === 'settings') syncSettingsLive(); } catch { /* ignore */ }
+        }
+        resolve(data);
+      },
       reject: (err) => { clearTimeout(timer); if (!quiet) toast(err.message, true); reject(err); }
     });
     try {
@@ -904,22 +1060,21 @@ function startOfflineSearch() {
 async function bootAfterBridge() {
   if (DESKTOP_APP) { showApp(); connectWS(); return; }
   if (NATIVE_APP) {
-    if (bridgeBase && await probeBridge(bridgeBase)) { showApp(); connectWS(); return; }
-    showBoot();
-    const bootText = $('boot')?.querySelector('span');
-    if (bootText) bootText.textContent = 'Looking for your PC on Wi-Fi…';
-    const found = await discoverBridge();
-    if (found) {
-      bridgeBase = found;
-      try { localStorage.setItem(BRIDGE_KEY, found); } catch { /* ignore */ }
-      showApp(); connectWS();
-      return;
-    }
-    // Let the user into the app even when no PC is found yet; it keeps searching in the background.
+    // Open the app at once from the saved state, then connect in the background. No wait on the network.
     showApp();
-    setConn('offline');
-    startOfflineSearch();
-    toast('PC not found yet. You can open the app and change settings while it keeps searching.');
+    if (bridgeBase) { connectWS(); return; }
+    setConn('connecting');
+    discoverBridge().then((found) => {
+      if (found) {
+        bridgeBase = found;
+        try { localStorage.setItem(BRIDGE_KEY, found); } catch { /* ignore */ }
+        connectWS();
+        return;
+      }
+      setConn('offline');
+      startOfflineSearch();
+      toast('PC not found yet. You can open the app and change settings while it keeps searching.');
+    }).catch(() => { setConn('offline'); startOfflineSearch(); });
     return;
   }
   if (!token && URL_CODE) {
@@ -1104,8 +1259,10 @@ function openSheet(name, options = {}) {
       <div class="key-grid two">
         <button class="key-btn" type="button" data-action="pc-key" data-key="left">−10 seconds</button>
         <button class="key-btn" type="button" data-action="pc-key" data-key="right">+10 seconds</button>
+        <button class="key-btn" type="button" data-action="pc-key" data-key="c">CC · Subtitles</button>
+        <button class="key-btn" type="button" data-action="pc-key" data-key="s">Subtitle menu</button>
       </div>
-      <p class="sheet-note">The −10 / +10 buttons send the Left and Right arrow keys to the active app.</p>
+      <p class="sheet-note">The −10 / +10 buttons send the Left and Right arrow keys. CC sends the C key (Stremio toggles subtitles), S opens the subtitle menu. Change keys and buttons in <button class="link-btn" type="button" data-action="open-sheet" data-sheet="media-config">Media remote buttons</button>.</p>
       <div class="section-label">PC system volume</div>
       <div class="key-grid three">
         <button class="key-btn" type="button" data-action="pc-volume" data-direction="down">Vol −</button>
@@ -1268,6 +1425,9 @@ function openSheet(name, options = {}) {
         <button class="key-btn onkyo" type="button" data-action="onkyo-raw-fill" data-cmd="ZPWQSTN">Query Zone 2</button>
       </div>
       <p class="sheet-note">A wrong or unsupported command is ignored by the receiver. State comes back from the receiver's reply.</p>`;
+  } else if (name === 'media-config') {
+    heading = 'Media remote buttons';
+    html = mediaConfigTemplate();
   } else if (name === 'widgets') {
     heading = 'Widgets & design';
     const sheetTab = ['pc', 'tv', 'onkyo'].includes(options.tab) ? options.tab : widgetsSheetTab;
@@ -1334,6 +1494,7 @@ function openSheet(name, options = {}) {
   body.innerHTML = html;
   backdrop.classList.remove('hidden');
   backdrop.setAttribute('aria-hidden', 'false');
+  try { if (!history.state?.roomdeckSheet) history.pushState({ roomdeckSheet: name }, ''); } catch { /* ignore */ }
   if (name === 'logs') {
     renderLogsBody();
     sendAction('logs.get', {}, { quiet: true }).then((data) => {
@@ -1370,6 +1531,23 @@ function closeSheet() {
   $('sheetBody').innerHTML = '';
   $('sheetTitle').textContent = '';
 }
+
+/** Android hardware back button: close a dialog or sheet first, never the whole app. */
+window.roomdeckBack = () => {
+  if (!$('modalBackdrop')?.classList.contains('hidden')) {
+    $('modalCancel')?.click();
+    return true;
+  }
+  if (openSheetName) {
+    closeSheet();
+    return true;
+  }
+  if (dimmed) {
+    wakeFromDim();
+    return true;
+  }
+  return false;
+};
 
 function confirmModal(title, text, confirmLabel = 'Confirm') {
   return new Promise((resolve) => {
@@ -1433,6 +1611,14 @@ function routinesTemplate() {
     <p class="sheet-note">A routine runs several commands with one tap. Add a time to run it every day by itself.</p>
     <button class="btn primary wide" type="button" data-action="routine-new"><svg class="icon tiny-icon"><use href="#i-star"/></svg>New routine</button>
     ${editor}
+    <div class="section-label">Suggested routines <span class="section-hint">tap + to add</span></div>
+    <div class="suggest-list">
+      ${SUGGESTED_ROUTINES.map((r, i) => `
+        <div class="result-row suggest-row">
+          <div><strong>${esc(r.name)}</strong><small>${r.steps.length} steps · ${esc(r.steps.map((s) => stepLabel(s)).slice(0, 3).join(', '))}${r.steps.length > 3 ? '…' : ''}</small></div>
+          <button class="btn small primary" type="button" data-action="routine-suggest" data-index="${i}">Add</button>
+        </div>`).join('')}
+    </div>
     <div class="section-label">Saved routines</div>
     ${routines.length ? routines.map((r) => `
       <div class="result-row routine-row">
@@ -1559,7 +1745,8 @@ function settingsTemplate() {
       </div>
       <label class="inline-toggle"><span>Keep screen awake<small>Uses the browser screen lock while RoomDeck is open.</small></span><input id="chkKeepAwake" class="switch" type="checkbox"${ui.keepAwake ? ' checked' : ''}></label>
       <label class="inline-toggle"><span>Haptic feedback<small>Short taps only, when the phone supports it.</small></span><input id="chkHaptics" class="switch" type="checkbox"${ui.haptics ? ' checked' : ''}></label>
-      <p class="card-sub">The interface is pure black with muted controls. The clock drifts a few pixels each minute so it does not burn into the OLED panel.</p>
+      <label class="inline-toggle"><span>OLED pixel shift<small>Moves every screen by 1 pixel each minute. Very subtle, helps prevent burn-in.</small></span><input id="chkPixelShift" class="switch" type="checkbox"${ui.pixelShift !== false ? ' checked' : ''}></label>
+      <p class="card-sub">The interface is pure black with muted controls. Pixel shift moves the whole app 1 pixel every minute, and the dim clock drifts each minute, so they do not burn into the OLED panel.</p>
       <div class="btn-row"><button class="btn small" type="button" data-action="dim-now"><svg class="icon tiny-icon"><use href="#i-moon"/></svg>Dim now</button></div>
     </div>
 
@@ -1590,6 +1777,7 @@ function settingsTemplate() {
       </div>
       <div class="btn-row">
         <button class="btn small" type="button" data-action="open-sheet" data-sheet="widgets"><svg class="icon tiny-icon"><use href="#i-widget"/></svg>Widgets</button>
+        <button class="btn small" type="button" data-action="open-sheet" data-sheet="media-config"><svg class="icon tiny-icon"><use href="#i-play"/></svg>Media remote buttons</button>
         <button class="btn small" type="button" data-action="open-sheet" data-sheet="routines"><svg class="icon tiny-icon"><use href="#i-star"/></svg>Routines & schedules</button>
       </div>
       <p class="card-sub">Pick a design for the Remote Mouse, TV and Onkyo tabs. Add or remove widgets such as the status strip and the media remote.</p>
@@ -1709,6 +1897,7 @@ function readSettingsForm() {
       dimLevel: Number(val('setDimLevel')),
       pointerSpeed: Number(val('setPointerSpeed')),
       longPress: val('setLongPress') || 'drag',
+      pixelShift: checked('chkPixelShift'),
       keepAwake: checked('chkKeepAwake'),
       haptics: checked('chkHaptics'),
       autoUpdate: checked('chkAutoUpdate'),
@@ -1723,8 +1912,9 @@ async function saveSettings() {
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
   try {
     const patch = readSettingsForm();
+    const online = ws && ws.readyState === WebSocket.OPEN;
     await sendAction('config.save', { patch });
-    toast('Saved. Reconnecting devices…');
+    toast(online ? 'Saved. Reconnecting devices…' : 'Saved on this phone. It will sync when the bridge connects.');
     haptic(8);
   } catch { /* toast handled */ }
   finally {
@@ -1960,6 +2150,7 @@ function render() {
   }
 
   document.body.dataset.design = c.ui?.design || 'classic';
+  applyPixelShift(new Date(), dimmed);
   if ($('onkyoSlider')) $('onkyoSlider').max = String(c.devices.onkyo.volumeLimit ?? 100);
   if ($('zone2Slider')) $('zone2Slider').max = String(c.devices.onkyo.volumeLimit ?? 100);
   renderWidgets();
@@ -2004,34 +2195,102 @@ function widgetRoutinesHtml() {
     </div>`;
 }
 
+function mediaButtonsConfig() {
+  const list = state.config?.ui?.mediaButtons;
+  return Array.isArray(list) ? list : DEFAULT_MEDIA_BUTTONS;
+}
+
+function mediaButtonSummary(btn) {
+  const p = btn.payload || {};
+  if (btn.action === 'pc.media') return `Media: ${p.media || '—'}`;
+  if (btn.action === 'pc.key') return `Key: ${p.keys || '—'}`;
+  if (btn.action === 'pc.volume') return `Volume: ${p.direction || '—'}`;
+  if (btn.action === 'pc.launch') return `Open: ${p.preset || '—'}`;
+  if (btn.action === 'tv.key') return `TV: ${p.key || '—'}`;
+  if (btn.action?.startsWith('onkyo.')) return `Onkyo: ${p.code || p.level || p.delta || btn.action}`;
+  return `${btn.action} ${JSON.stringify(p)}`;
+}
+
 function widgetMediaHtml() {
+  const ui = state.config?.ui || {};
+  const size = ['small', 'medium', 'large'].includes(ui.mediaSize) ? ui.mediaSize : 'medium';
+  const buttons = mediaButtonsConfig();
   return `
-    <div class="widget media-remote" data-widget-id="media">
+    <div class="widget media-remote media-size-${size}" data-widget-id="media">
       <div class="widget-head">
         ${GRIP}
         <span class="widget-title"><svg class="icon tiny-icon"><use href="#i-play"/></svg>Media remote</span>
-        <button class="widget-link" type="button" data-action="open-sheet" data-sheet="media">More</button>
+        <span class="widget-head-links">
+          <button class="widget-link" type="button" data-action="open-sheet" data-sheet="media-config">Buttons</button>
+          <button class="widget-link" type="button" data-action="open-sheet" data-sheet="media">More</button>
+        </span>
       </div>
-      <div class="media-main">
-        <button class="media-btn side" type="button" data-action="pc-media" data-media="previous" aria-label="Previous">⏮</button>
-        <button class="media-btn play" type="button" data-action="pc-media" data-media="playpause" aria-label="Play or pause">⏯</button>
-        <button class="media-btn side" type="button" data-action="pc-media" data-media="next" aria-label="Next">⏭</button>
-      </div>
-      <div class="media-seek">
-        <button class="media-seek-btn" type="button" data-action="pc-key" data-key="left" aria-label="Back 10 seconds">−10s</button>
-        <button class="media-seek-btn" type="button" data-action="pc-key" data-key="right" aria-label="Forward 10 seconds">+10s</button>
-      </div>
-      <div class="media-vol">
-        <button class="media-vol-btn" type="button" data-action="pc-volume" data-direction="down" aria-label="Volume down">−</button>
-        <button class="media-vol-btn accent" type="button" data-action="pc-volume" data-direction="mute">Mute</button>
-        <button class="media-vol-btn" type="button" data-action="pc-volume" data-direction="up" aria-label="Volume up">+</button>
+      <div class="media-grid">
+        ${buttons.length ? buttons.map((b) => `<button class="media-btn${b.id === 'playpause' ? ' play' : ''}${b.id === 'subtitle' ? ' sub' : ''}" type="button" data-action="media-send" data-id="${esc(b.id)}" aria-label="${esc(b.label)}">${esc(b.label)}</button>`).join('')
+          : '<button class="media-mini" type="button" data-action="open-sheet" data-sheet="media-config">Add media buttons</button>'}
       </div>
       <div class="media-foot">
-        <button class="media-mini" type="button" data-action="pc-media" data-media="stop">⏹ Stop</button>
         <button class="media-mini" type="button" data-action="open-sheet" data-sheet="windows">Apps & windows</button>
         <button class="media-mini" type="button" data-action="open-sheet" data-sheet="keyboard">Keyboard</button>
+        <button class="media-mini" type="button" data-action="open-sheet" data-sheet="media-config">Configure</button>
       </div>
     </div>`;
+}
+
+function mediaConfigTemplate() {
+  const ui = state.config?.ui || {};
+  const size = ['small', 'medium', 'large'].includes(ui.mediaSize) ? ui.mediaSize : 'medium';
+  const buttons = mediaButtonsConfig();
+  return `
+    <p class="sheet-note">Choose the size of the media remote widget and which buttons it shows. You can change any button, remove it, reorder it, or add your own.</p>
+    <div class="section-label">Size</div>
+    <div class="tab-pick-row">
+      ${[['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']].map(([id, label]) => `<button class="tab-pick${size === id ? ' is-active' : ''}" type="button" data-action="media-cfg-size" data-size="${id}">${label}</button>`).join('')}
+    </div>
+    <div class="section-label">Buttons <span class="section-hint">tap a row to change it</span></div>
+    <div id="mediaBtnList">
+      ${buttons.length ? buttons.map((b, i) => `
+        <div class="result-row media-btn-row">
+          <div class="media-btn-info"><strong>${esc(b.label)}</strong><small>${esc(mediaButtonSummary(b))}</small></div>
+          <span class="order-btns">
+            <button class="icon-btn tiny" type="button" data-action="media-cfg-move" data-id="${esc(b.id)}" data-dir="up" aria-label="Move up"${i === 0 ? ' disabled' : ''}>↑</button>
+            <button class="icon-btn tiny" type="button" data-action="media-cfg-move" data-id="${esc(b.id)}" data-dir="down" aria-label="Move down"${i === buttons.length - 1 ? ' disabled' : ''}>↓</button>
+            <button class="icon-btn tiny" type="button" data-action="media-cfg-remove" data-id="${esc(b.id)}" aria-label="Remove button"><svg class="icon tiny-icon"><use href="#i-x"/></svg></button>
+          </span>
+        </div>`).join('') : '<div class="empty-state">No media buttons yet. Add one below.</div>'}
+    </div>
+    <div class="section-label">Add or replace a button</div>
+    <div class="app-add">
+      <input id="mediaBtnLabel" class="text-input" maxlength="16" placeholder="Button label (CC, Sub, Pause…)" autocomplete="off">
+      <select id="mediaBtnPreset" class="input">
+        ${MEDIA_ACTION_PRESETS.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join('')}
+      </select>
+      <input id="mediaBtnKey" class="text-input" maxlength="40" placeholder="Custom key (only for Custom key…), e.g. c or alt+left" autocomplete="off" spellcheck="false">
+      <button class="btn primary" type="button" data-action="media-cfg-add">Add button</button>
+    </div>
+    <p class="sheet-note">To replace a button, remove it above and add the new one. Stremio toggles subtitles with the C key. Harbor may use another key: pick Custom key… and type it.</p>
+    <div class="btn-row">
+      <button class="btn ghost" type="button" data-action="media-cfg-reset">Reset to default buttons</button>
+    </div>`;
+}
+
+function parseMediaPreset(value, customKey) {
+  const [kind, arg] = String(value || '').split(':');
+  if (value === 'keycustom') {
+    const keys = String(customKey || '').trim();
+    if (!/^[A-Za-z0-9+\- ]{1,60}$/.test(keys)) throw new Error('Type a key like c or alt+left.');
+    return { action: 'pc.key', payload: { keys } };
+  }
+  if (kind === 'media') return { action: 'pc.media', payload: { media: arg } };
+  if (kind === 'key') return { action: 'pc.key', payload: { keys: arg } };
+  if (kind === 'volume') return { action: 'pc.volume', payload: { direction: arg } };
+  if (kind === 'launch') return { action: 'pc.launch', payload: { preset: arg } };
+  throw new Error('Pick a button action.');
+}
+
+function saveMediaButtons(buttons, extra = {}) {
+  const patch = { ui: { ...extra, mediaButtons: buttons } };
+  sendAction('config.save', { patch }).then(() => { if (openSheetName === 'media-config') openSheet('media-config'); }).catch(() => {});
 }
 
 function widgetOnkyoHtml() {
@@ -2089,8 +2348,8 @@ function renderWidgets() {
       if (!w[id]) continue;
       if (id === 'status') parts.push(widgetStatusHtml());
       else if (id === 'routines') parts.push(widgetRoutinesHtml());
-      else if (id === 'media') { if (tab === 'pc') parts.push(widgetMediaHtml()); }
-      else if (id === 'onkyo') { if (tab === 'onkyo') parts.push(widgetOnkyoHtml()); }
+      else if (id === 'media') parts.push(widgetMediaHtml());
+      else if (id === 'onkyo') parts.push(widgetOnkyoHtml());
     }
     const html = parts.join('');
     if (box.dataset.sig !== html) {
@@ -2222,7 +2481,8 @@ function initTouchpad() {
     }
   }
   function scheduleFlush() {
-    if (!flushTimer) flushTimer = setTimeout(flush, 3);
+    // Coalesce pointer samples every 10 ms so the PC helper is not flooded and the cursor stays smooth.
+    if (!flushTimer) flushTimer = setTimeout(flush, 10);
   }
   function centroid() {
     let x = 0; let y = 0;
@@ -2586,8 +2846,29 @@ function applyDimShift() {
   clock.style.transform = `translate(${x}px, ${y}px)`;
 }
 
+// Very subtle OLED pixel shift: the whole app moves by 1 pixel each minute (2 pixels while dimmed).
+let lastPixelShiftKey = '';
+const PIXEL_SHIFTS = [[0, 0], [1, 1], [-1, 0], [0, -1], [-1, -1], [1, 0], [0, 1]];
+function applyPixelShift(now = new Date(), strong = false) {
+  const app = $('app');
+  if (!app) return;
+  if (state.config?.ui?.pixelShift === false) {
+    if (app.style.transform) app.style.transform = '';
+    lastPixelShiftKey = '';
+    return;
+  }
+  const minute = Math.floor(now.getTime() / 60000);
+  const key = `${minute}:${strong ? 1 : 0}`;
+  if (key === lastPixelShiftKey) return;
+  lastPixelShiftKey = key;
+  const [x, y] = PIXEL_SHIFTS[((minute % PIXEL_SHIFTS.length) + PIXEL_SHIFTS.length) % PIXEL_SHIFTS.length];
+  const scale = strong ? 2 : 1;
+  app.style.transform = (x || y) ? `translate(${x * scale}px, ${y * scale}px)` : '';
+}
+
 function tickIdle() {
   const now = performance.now();
+  applyPixelShift(new Date(), dimmed);
   const secs = state.config?.ui?.autoDimSeconds ?? 60;
   if (appUpdateReady && !openSheetName && !modalOpen && !dimmed && activePointerCount === 0 && now - lastActivity > 8000) {
     location.reload();
@@ -2758,6 +3039,52 @@ async function handleActionClick(target) {
       setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 0);
       break;
     case 'kb-send': await sendKbText(); break;
+    case 'media-send': {
+      const btn = mediaButtonsConfig().find((b) => b.id === target.dataset.id);
+      if (!btn) break;
+      haptic(6);
+      sendAction(btn.action, btn.payload || {}).catch(() => {});
+      break;
+    }
+    case 'media-cfg-size':
+      haptic(5);
+      sendAction('config.save', { patch: { ui: { mediaSize: target.dataset.size || 'medium' } } }).then(() => {
+        if (openSheetName === 'media-config') openSheet('media-config');
+      }).catch(() => {});
+      break;
+    case 'media-cfg-remove': {
+      const buttons = mediaButtonsConfig().filter((b) => b.id !== target.dataset.id);
+      haptic(5);
+      saveMediaButtons(buttons);
+      break;
+    }
+    case 'media-cfg-move': {
+      const buttons = mediaButtonsConfig().slice();
+      const i = buttons.findIndex((b) => b.id === target.dataset.id);
+      const j = i + (target.dataset.dir === 'up' ? -1 : 1);
+      if (i < 0 || j < 0 || j >= buttons.length) break;
+      [buttons[i], buttons[j]] = [buttons[j], buttons[i]];
+      haptic(5);
+      saveMediaButtons(buttons);
+      break;
+    }
+    case 'media-cfg-add': {
+      const label = $('mediaBtnLabel')?.value.trim();
+      if (!label) { toast('Type a label for the button.', true); break; }
+      try {
+        const preset = parseMediaPreset($('mediaBtnPreset')?.value, $('mediaBtnKey')?.value);
+        const buttons = [...mediaButtonsConfig(), { id: `b${Date.now().toString(36)}`, label: label.slice(0, 16), ...preset }];
+        haptic(7);
+        saveMediaButtons(buttons);
+        toast('Media button added.');
+      } catch (e) { toast(e.message || 'Could not add the button.', true); }
+      break;
+    }
+    case 'media-cfg-reset':
+      haptic(5);
+      saveMediaButtons(DEFAULT_MEDIA_BUTTONS.map((b) => ({ ...b, payload: { ...b.payload } })));
+      toast('Media buttons reset.');
+      break;
     case 'pc-media':
       haptic(6);
       sendAction('pc.media', { media: target.dataset.media }).catch(() => {});
@@ -2976,6 +3303,17 @@ async function handleActionClick(target) {
       rerenderRoutinesSheet();
       setTimeout(() => $('routineName')?.focus({ preventScroll: true }), 60);
       break;
+    case 'routine-suggest': {
+      const preset = SUGGESTED_ROUTINES[Number(target.dataset.index)];
+      if (!preset) break;
+      const routine = { id: '', name: preset.name, steps: preset.steps.map((s) => ({ ...s, payload: { ...s.payload } })), schedule: { enabled: false, time: '07:00', days: [0, 1, 2, 3, 4, 5, 6] } };
+      sendAction('routine.save', { routine }, { timeout: 12000 }).then(() => {
+        haptic(8);
+        toast(`${preset.name} routine added.`);
+        rerenderRoutinesSheet();
+      }).catch(() => {});
+      break;
+    }
     case 'routine-edit': {
       const r = (state.config?.routines || []).find((x) => x.id === target.dataset.id);
       if (!r) break;
@@ -3185,6 +3523,10 @@ async function boot() {
       if (!$('modalBackdrop')?.classList.contains('hidden')) { $('modalCancel')?.click(); return; }
       if (openSheetName) closeSheet();
     }
+  });
+  window.addEventListener('popstate', () => {
+    if (!$('modalBackdrop')?.classList.contains('hidden')) { $('modalCancel')?.click(); return; }
+    if (openSheetName) closeSheet();
   });
   window.addEventListener('pagehide', () => {
     if (dragLock && ws && ws.readyState === WebSocket.OPEN) {

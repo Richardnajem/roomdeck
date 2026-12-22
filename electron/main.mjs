@@ -1,5 +1,5 @@
 /* RoomDeck Desktop (Electron): runs the bridge in-process and opens the remote UI. */
-import { app, BrowserWindow, dialog, shell, session, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, shell, session, ipcMain, Tray, Menu, nativeImage } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,6 +17,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 let mainWindow = null;
+let tray = null;
 let server = null;
 let info = null;
 let logger = null;
@@ -205,6 +206,12 @@ function createWindow() {
     }
   });
   mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.on('close', (event) => {
+    // Closing the window hides it to the tray. The bridge keeps running so the phone can still control the TV and receiver.
+    if (quitting) return;
+    event.preventDefault();
+    mainWindow?.hide();
+  });
   mainWindow.on('closed', () => { mainWindow = null; });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
@@ -233,12 +240,36 @@ app.on('certificate-error', (event, _webContents, url, _error, _certificate, cal
   callback(false);
 });
 
-app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+function showMainWindow() {
+  if (!mainWindow) {
+    if (info) createWindow();
+    return;
   }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    const iconPath = path.join(root, 'build', 'icon.ico');
+    const icon = nativeImage.createFromPath(iconPath);
+    tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+    tray.setToolTip('RoomDeck — bridge running');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Open RoomDeck', click: () => showMainWindow() },
+      { label: 'Bridge is running for your phone', enabled: false },
+      { type: 'separator' },
+      { label: 'Quit RoomDeck (stops the bridge)', click: () => { quitting = true; app.quit(); } }
+    ]));
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+  } catch { /* tray is optional */ }
+}
+
+app.on('second-instance', () => {
+  showMainWindow();
 });
 
 app.whenReady().then(async () => {
@@ -246,6 +277,7 @@ app.whenReady().then(async () => {
     await startBridge();
     trustLocalBridge();
     registerShellIpc();
+    createTray();
     createWindow();
   } catch (err) {
     const portInUse = err?.code === 'EADDRINUSE';
@@ -264,11 +296,12 @@ app.on('activate', () => {
 });
 
 app.on('window-all-closed', () => {
-  app.quit();
+  // Stay in the tray so the phone keeps its bridge (TV, Onkyo and PC helper) while the window is closed.
 });
 
 app.on('before-quit', () => {
-  if (quitting) return;
   quitting = true;
+  try { tray?.destroy(); } catch { /* ignore */ }
+  tray = null;
   try { server?.close?.().catch(() => {}); } catch { /* ignore */ }
 });

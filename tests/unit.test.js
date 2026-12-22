@@ -82,29 +82,37 @@ test('config: defaults hide secrets and settings patches are validated', (t) => 
   assert.equal(publicConfig(toggles).devices.autoFind, false);
 });
 
-test('config: widgets are switched and ordered per tab; Onkyo remote is Onkyo-only', (t) => {
+test('config: every widget can be switched and ordered on every tab', (t) => {
   const dir = tmp(t);
   const cfg = loadConfig(dir);
-  assert.equal(cfg.ui.widgetsByTab.pc.onkyo, false);
+  assert.equal(cfg.ui.widgetsByTab.pc.onkyo, true);
   assert.equal(cfg.ui.widgetsByTab.pc.media, true);
-  assert.equal(cfg.ui.widgetsByTab.tv.media, false);
+  assert.equal(cfg.ui.widgetsByTab.tv.media, true);
   assert.equal(cfg.ui.widgetsByTab.onkyo.onkyo, true);
-  assert.deepEqual(cfg.ui.widgetOrderByTab.onkyo, ['status', 'routines', 'onkyo']);
+  assert.deepEqual(cfg.ui.widgetOrderByTab.onkyo, ['status', 'routines', 'media', 'onkyo']);
+  assert.equal(cfg.ui.mediaSize, 'medium');
+  assert.equal(cfg.ui.pixelShift, true);
+  assert.ok(Array.isArray(cfg.ui.mediaButtons) && cfg.ui.mediaButtons.length > 0);
 
   const next = applyConfigPatch(cfg, {
     ui: {
-      widgetsByTab: { pc: { status: false, onkyo: true }, tv: { routines: false } },
-      widgetOrderByTab: { onkyo: ['onkyo', 'status'], pc: ['bogus', 'media', 'status'] }
+      widgetsByTab: { pc: { status: false, onkyo: false }, tv: { routines: false } },
+      widgetOrderByTab: { onkyo: ['onkyo', 'status'], pc: ['bogus', 'media', 'status'] },
+      mediaSize: 'large',
+      mediaButtons: [{ label: 'CC', action: 'pc.key', payload: { keys: 'c' } }]
     }
   });
   assert.equal(next.ui.widgetsByTab.pc.status, false);
-  assert.equal(next.ui.widgetsByTab.pc.onkyo, false, 'Onkyo remote stays off the PC tab');
+  assert.equal(next.ui.widgetsByTab.pc.onkyo, false);
   assert.equal(next.ui.widgetsByTab.tv.routines, false);
-  assert.deepEqual(next.ui.widgetOrderByTab.onkyo, ['onkyo', 'status', 'routines']);
-  assert.deepEqual(next.ui.widgetOrderByTab.pc, ['media', 'status', 'routines']);
+  assert.deepEqual(next.ui.widgetOrderByTab.onkyo, ['onkyo', 'status', 'routines', 'media']);
+  assert.deepEqual(next.ui.widgetOrderByTab.pc, ['media', 'status', 'routines', 'onkyo']);
+  assert.equal(next.ui.mediaSize, 'large');
+  assert.equal(next.ui.mediaButtons[0].action, 'pc.key');
+  assert.throws(() => applyConfigPatch(cfg, { ui: { mediaButtons: [{ label: 'x', action: 'bad.action' }] } }), /not allowed/);
   const pub = publicConfig(next);
   assert.equal(pub.ui.widgetsByTab.tv.routines, false);
-  assert.deepEqual(pub.ui.widgetOrderByTab.onkyo, ['onkyo', 'status', 'routines']);
+  assert.deepEqual(pub.ui.widgetOrderByTab.onkyo, ['onkyo', 'status', 'routines', 'media']);
 });
 
 test('config: resetPairing makes a new code and drops the old token', (t) => {

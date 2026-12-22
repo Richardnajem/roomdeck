@@ -28,6 +28,22 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    @Override
+    public void onBackPressed() {
+        // Let the phone UI close a sheet or dialog first. Only exit the app when no menu is open.
+        WebView webView = this.bridge != null ? this.bridge.getWebView() : null;
+        if (webView == null) {
+            super.onBackPressed();
+            return;
+        }
+        webView.evaluateJavascript(
+            "(function(){try{return window.roomdeckBack ? String(window.roomdeckBack()) : 'false';}catch(e){return 'false';}})()",
+            value -> {
+                if (!"true".equals(value)) MainActivity.super.onBackPressed();
+            }
+        );
+    }
+
     private static boolean isLocalUrl(String url) {
         if (url == null) return false;
         String host = Uri.parse(url).getHost();

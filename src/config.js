@@ -18,16 +18,53 @@ export function readVersion() {
   }
 }
 
-export const DESIGNS = ['classic', 'art', 'neon', 'big', 'glass', 'ember', 'ocean', 'mono'];
+export const DESIGNS = ['classic', 'art', 'neon', 'big', 'glass', 'ember', 'ocean', 'mono', 'forest', 'rose', 'violet', 'amber'];
 export const WIDGET_IDS = ['status', 'routines', 'media', 'onkyo'];
 export const TAB_IDS = ['pc', 'tv', 'onkyo'];
-/** Which tabs can show each widget. The media remote is PC-only and the Onkyo remote is Onkyo-only. */
+/** Every widget can be shown and moved on every tab. */
 export const WIDGET_TABS = {
   status: ['pc', 'tv', 'onkyo'],
   routines: ['pc', 'tv', 'onkyo'],
-  media: ['pc'],
-  onkyo: ['onkyo']
+  media: ['pc', 'tv', 'onkyo'],
+  onkyo: ['pc', 'tv', 'onkyo']
 };
+
+export const MEDIA_SIZES = ['small', 'medium', 'large'];
+export const DEFAULT_MEDIA_BUTTONS = [
+  { id: 'prev', label: '⏮', action: 'pc.media', payload: { media: 'previous' } },
+  { id: 'playpause', label: '⏯', action: 'pc.media', payload: { media: 'playpause' } },
+  { id: 'next', label: '⏭', action: 'pc.media', payload: { media: 'next' } },
+  { id: 'back10', label: '−10s', action: 'pc.key', payload: { keys: 'left' } },
+  { id: 'fwd10', label: '+10s', action: 'pc.key', payload: { keys: 'right' } },
+  { id: 'subtitle', label: 'CC', action: 'pc.key', payload: { keys: 'c' } },
+  { id: 'voldown', label: 'Vol −', action: 'pc.volume', payload: { direction: 'down' } },
+  { id: 'mute', label: 'Mute', action: 'pc.volume', payload: { direction: 'mute' } },
+  { id: 'volup', label: 'Vol +', action: 'pc.volume', payload: { direction: 'up' } },
+  { id: 'stop', label: '⏹', action: 'pc.media', payload: { media: 'stop' } }
+];
+
+export function cleanMediaButtons(value) {
+  if (value == null) return structuredClone(DEFAULT_MEDIA_BUTTONS);
+  if (!Array.isArray(value)) throw new Error('Media buttons must be a list.');
+  if (value.length > 20) throw new Error('Keep up to 20 media buttons.');
+  const allowed = new Set([...ROUTINE_ACTIONS, 'pc.click', 'pc.openUrl']);
+  const seen = new Set();
+  const out = value.map((raw, i) => {
+    if (!raw || typeof raw !== 'object') throw new Error('Media button is not valid.');
+    let id = String(raw.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || `b${Date.now().toString(36)}${i}`;
+    while (seen.has(id)) id = `${id}x`;
+    seen.add(id);
+    const label = String(raw.label || '').trim().slice(0, 16) || 'Button';
+    const action = String(raw.action || '');
+    if (!allowed.has(action)) throw new Error(`Media button action "${action}" is not allowed.`);
+    const payload = raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload) ? { ...raw.payload } : {};
+    if (action === 'pc.power' && !['lock', 'sleep', 'monitoroff'].includes(String(payload.power))) {
+      throw new Error('Media buttons can only Lock, Sleep or turn the monitor off.');
+    }
+    return { id, label, action, payload };
+  });
+  return out;
+}
 
 export function widgetAllowedOnTab(id, tab) {
   return Array.isArray(WIDGET_TABS[id]) && WIDGET_TABS[id].includes(tab);
@@ -146,17 +183,20 @@ export function defaultConfig() {
       design: 'classic',
       widgets: { status: true, routines: true, media: true, onkyo: true },
       widgetsByTab: {
-        pc: { status: true, routines: true, media: true, onkyo: false },
-        tv: { status: true, routines: true, media: false, onkyo: false },
-        onkyo: { status: true, routines: true, media: false, onkyo: true }
+        pc: { status: true, routines: true, media: true, onkyo: true },
+        tv: { status: true, routines: true, media: true, onkyo: true },
+        onkyo: { status: true, routines: true, media: true, onkyo: true }
       },
       widgetOrder: ['status', 'routines', 'media', 'onkyo'],
       widgetOrderByTab: {
-        pc: ['status', 'routines', 'media'],
-        tv: ['status', 'routines'],
-        onkyo: ['status', 'routines', 'onkyo']
+        pc: ['status', 'routines', 'media', 'onkyo'],
+        tv: ['status', 'routines', 'media', 'onkyo'],
+        onkyo: ['status', 'routines', 'media', 'onkyo']
       },
       longPress: 'drag',
+      pixelShift: true,
+      mediaSize: 'medium',
+      mediaButtons: structuredClone(DEFAULT_MEDIA_BUTTONS),
       checklistDone: false
     },
     update: {
@@ -180,6 +220,9 @@ function mergeConfig(raw) {
   uiMerged.widgetsByTab = cleanWidgetsByTab(ui.widgetsByTab, uiMerged.widgets);
   if (!DESIGNS.includes(uiMerged.design)) uiMerged.design = 'classic';
   if (!['drag', 'right'].includes(uiMerged.longPress)) uiMerged.longPress = 'drag';
+  if (!MEDIA_SIZES.includes(uiMerged.mediaSize)) uiMerged.mediaSize = 'medium';
+  if (uiMerged.pixelShift === undefined) uiMerged.pixelShift = true;
+  try { uiMerged.mediaButtons = cleanMediaButtons(uiMerged.mediaButtons); } catch { uiMerged.mediaButtons = structuredClone(DEFAULT_MEDIA_BUTTONS); }
   uiMerged.widgetOrder = cleanWidgetOrder(uiMerged.widgetOrder);
   uiMerged.widgetOrderByTab = ui.widgetOrderByTab
     ? cleanWidgetOrderByTab(ui.widgetOrderByTab)
@@ -404,11 +447,13 @@ export function applyConfigPatch(cfg, patch) {
       if (![60, 75, 85].includes(v)) throw new Error('Dim level must be 60, 75 or 85 percent.');
       next.ui.dimLevel = v;
     }
-    for (const key of ['keepAwake', 'haptics', 'autoUpdate', 'autoReconnect', 'checklistDone']) {
+    for (const key of ['keepAwake', 'haptics', 'autoUpdate', 'autoReconnect', 'checklistDone', 'pixelShift']) {
       if (key in ui) next.ui[key] = Boolean(ui[key]);
     }
     if ('design' in ui) next.ui.design = pickEnum(ui.design, DESIGNS, 'Design');
     if ('longPress' in ui) next.ui.longPress = pickEnum(ui.longPress, ['drag', 'right'], 'Long press action');
+    if ('mediaSize' in ui) next.ui.mediaSize = pickEnum(ui.mediaSize, MEDIA_SIZES, 'Media remote size');
+    if ('mediaButtons' in ui) next.ui.mediaButtons = cleanMediaButtons(ui.mediaButtons);
     if ('widgetOrder' in ui) next.ui.widgetOrder = cleanWidgetOrder(ui.widgetOrder);
     if ('widgetOrderByTab' in ui) next.ui.widgetOrderByTab = cleanWidgetOrderByTab(ui.widgetOrderByTab);
     if (!next.ui.widgetsByTab) next.ui.widgetsByTab = defaultWidgetsByTab(next.ui.widgets);

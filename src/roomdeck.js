@@ -326,7 +326,7 @@ export class RoomDeck extends EventEmitter {
       meta.count = 0;
     }
     meta.count += 1;
-    return meta.count <= 240;
+    return meta.count <= 1200;
   }
 
   _sendResult(ws, id, ok, data = null, error = null) {
@@ -347,7 +347,9 @@ export class RoomDeck extends EventEmitter {
     }
     if (!msg || typeof msg !== 'object') return;
     const { id, action, ...payload } = msg;
-    if (!this._allow(ws)) {
+    // High-rate touchpad movement is coalesced later; do not count it against the command limit.
+    const stream = action === 'pc.move' || action === 'pc.scroll';
+    if (!stream && !this._allow(ws)) {
       this._sendResult(ws, id, false, null, 'Too many commands. Slow down.');
       return;
     }
@@ -478,19 +480,15 @@ export class RoomDeck extends EventEmitter {
       case 'onkyo.volume': {
         const limit = Number(this.cfg.devices.onkyo.volumeLimit ?? 100);
         const level = Math.min(Number(p.level), limit);
+        if (!Number.isFinite(level)) throw new Error('Volume must be a number.');
         this.onkyo.setVolume(Math.max(0, level));
         return {};
       }
 
       case 'onkyo.volumeStep': {
         const limit = Number(this.cfg.devices.onkyo.volumeLimit ?? 100);
-        const current = Number(this.onkyo.snapshot?.()?.volume);
         const delta = Number(p.delta) || 0;
-        if (Number.isFinite(current) && current + delta > limit) {
-          this.onkyo.setVolume(limit);
-        } else {
-          this.onkyo.stepVolume(delta);
-        }
+        this.onkyo.stepVolume(delta, limit);
         return {};
       }
 
