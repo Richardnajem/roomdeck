@@ -294,23 +294,18 @@ export class PcController extends EventEmitter {
     if (!this.state.ready) throw new Error(this.state.lastError || 'PC helper is not ready yet.');
   }
 
-  /** Queue mouse movement and send it as one line every 6 ms, so fast swipes do not lag. */
+  /** Queue mouse movement and send it at once (no timer wait), so the cursor does not lag. */
   _queueFlush() {
-    if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = null;
-      const mx = Math.max(-800, Math.min(800, Math.round(this.moveAcc.x)));
-      const my = Math.max(-800, Math.min(800, Math.round(this.moveAcc.y)));
-      const sx = Math.max(-2400, Math.min(2400, Math.round(this.scrollAcc.x)));
-      const sy = Math.max(-2400, Math.min(2400, Math.round(this.scrollAcc.y)));
-      this.moveAcc.x -= mx;
-      this.moveAcc.y -= my;
-      this.scrollAcc.x -= sx;
-      this.scrollAcc.y -= sy;
-      if ((mx || my) && this.child && this.state.ready) this._fire(`move ${mx} ${my}`);
-      if ((sx || sy) && this.child && this.state.ready) this._fire(`scroll ${sx} ${sy}`);
-    }, 6);
-    this.flushTimer.unref?.();
+    const mx = Math.max(-800, Math.min(800, Math.round(this.moveAcc.x)));
+    const my = Math.max(-800, Math.min(800, Math.round(this.moveAcc.y)));
+    const sx = Math.max(-2400, Math.min(2400, Math.round(this.scrollAcc.x)));
+    const sy = Math.max(-2400, Math.min(2400, Math.round(this.scrollAcc.y)));
+    this.moveAcc.x -= mx;
+    this.moveAcc.y -= my;
+    this.scrollAcc.x -= sx;
+    this.scrollAcc.y -= sy;
+    if ((mx || my) && this.child && this.state.ready) this._fire(`move ${mx} ${my}`);
+    if ((sx || sy) && this.child && this.state.ready) this._fire(`scroll ${sx} ${sy}`);
   }
 
   move(dx, dy) {
@@ -407,6 +402,17 @@ export class PcController extends EventEmitter {
     child.on?.('error', (err) => this._log('error', `Could not open ${label}: ${err.message}`));
     child.unref?.();
     return Promise.resolve();
+  }
+
+  /** True when the active Windows control has a text caret (a text box is focused). */
+  async textFocus() {
+    if (!this.child || !this.state.ready) return false;
+    try {
+      const answer = await this._call('focus', 1500);
+      return String(answer).trim() === 'text';
+    } catch {
+      return false;
+    }
   }
 
   async windows() {

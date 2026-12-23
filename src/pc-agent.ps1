@@ -40,6 +40,22 @@ public static class RoomDeckInput
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CARETRECT { public int left; public int top; public int right; public int bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO
+    {
+        public int cbSize; public uint flags;
+        public IntPtr hwndActive; public IntPtr hwndFocus; public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret;
+        public CARETRECT rcCaret;
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO pgui);
+
     const uint INPUT_MOUSE = 0;
     const uint INPUT_KEYBOARD = 1;
     const uint MOUSEEVENTF_MOVE = 0x0001;
@@ -243,6 +259,20 @@ public static class RoomDeckInput
         for (int i = vks.Count - 2; i >= 0; i--) { Thread.Sleep(10); SendKeyRaw(vks[i], true); }
     }
 
+    /** True when the active Windows control has a text caret (a place to type). */
+    public static bool HasTextCaret()
+    {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        uint pid;
+        uint tid = GetWindowThreadProcessId(fg, out pid);
+        if (tid == 0) return false;
+        GUITHREADINFO g = new GUITHREADINFO();
+        g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(tid, ref g)) return false;
+        return g.hwndCaret != IntPtr.Zero;
+    }
+
     public static void MonitorOff() { PostMessage(new IntPtr(0xFFFF), 0x0112, new IntPtr(0xF170), new IntPtr(2)); }
     public static bool Sleep() { Thread.Sleep(350); return SetSuspendState(false, true, true); }
     public static void Lock() { Thread.Sleep(250); LockWorkStation(); }
@@ -288,6 +318,21 @@ public static class RoomDeckInput
     }
 }
 '@
+
+$uiaReady = $false
+try { Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop; Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop; $uiaReady = $true } catch { }
+
+function Test-TextFocus {
+    try { if ([RoomDeckInput]::HasTextCaret()) { return $true } } catch { }
+    if (-not $uiaReady) { return $false }
+    try {
+        $el = [System.Windows.Automation.AutomationElement]::FocusedElement
+        if ($null -eq $el) { return $false }
+        $ct = $el.Current.ControlType.ProgrammaticName
+        if ($ct -eq 'ControlType.Edit' -or $ct -eq 'ControlType.Document' -or $ct -eq 'ControlType.ComboBox') { return $true }
+    } catch { }
+    return $false
+}
 
 Write-Output 'READY'
 
@@ -344,6 +389,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 $title = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($arg))
                 if (-not [RoomDeckInput]::Activate($title)) { throw 'That window is no longer open.' }
                 Write-Output "$id`tOK"
+            }
+            'focus' {
+                if (Test-TextFocus) { Write-Output "$id`tOK`ttext" } else { Write-Output "$id`tOK`tnone" }
             }
             default { throw "Unknown command: $name" }
         }

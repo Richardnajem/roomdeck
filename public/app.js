@@ -491,6 +491,17 @@ function setNotice(id, html, isError = false) {
 const SETTINGS_BTN = '<button class="notice-btn" type="button" data-action="open-sheet" data-sheet="settings">Open Settings</button>';
 
 let connStatus = 'connecting';
+let lastPcTextFocus = null;
+
+/** Open the keyboard sheet by itself when a text box on the PC gets focus. */
+function maybeOpenKeyboard() {
+  const focused = Boolean(state.pc?.textFocus);
+  const was = lastPcTextFocus;
+  lastPcTextFocus = focused;
+  if (was !== true && focused && openSheetName !== 'keyboard' && !$('app')?.classList.contains('hidden')) {
+    openSheet('keyboard');
+  }
+}
 
 function setConn(status) {
   connStatus = status;
@@ -683,6 +694,7 @@ function handleMessage(msg) {
     };
     saveStateSoon();
     render();
+    maybeOpenKeyboard();
     return;
   }
   if (msg.type === 'result') {
@@ -1286,8 +1298,8 @@ function openSheet(name, options = {}) {
     heading = 'PC keyboard';
     html = `
       <div class="field-row">
-        <input id="kbText" class="text-input" placeholder="Type text for the PC…" autocomplete="off" autocapitalize="sentences" enterkeyhint="send">
-        <button class="btn primary" type="button" data-action="kb-send">Send</button>
+        <input id="kbText" class="text-input" placeholder="Type text for the PC…" autocomplete="off" autocapitalize="sentences" enterkeyhint="enter">
+        <button class="btn primary" type="button" data-action="kb-send">Enter</button>
       </div>
       <p class="sheet-note">Text goes to whichever window is active on the PC. The phone keyboard stays open while you use the buttons below.</p>
       <div class="section-label">Modifiers · tap one, then tap a key</div>
@@ -2575,8 +2587,8 @@ function initTouchpad() {
     }
   }
   function scheduleFlush() {
-    // Coalesce pointer samples every 10 ms so the PC helper is not flooded and the cursor stays smooth.
-    if (!flushTimer) flushTimer = setTimeout(flush, 10);
+    // Coalesce pointer samples every 4 ms for a responsive cursor (still light on the PC helper).
+    if (!flushTimer) flushTimer = setTimeout(flush, 4);
   }
   function centroid() {
     let x = 0; let y = 0;
@@ -2749,9 +2761,16 @@ async function sendKbText() {
   const input = $('kbText');
   if (!input) return;
   const text = input.value;
-  if (!text) { input.focus(); return; }
+  if (!text) {
+    // Empty box + Enter: press Enter on the PC.
+    sendAction('pc.key', { keys: 'enter' }).catch(() => {});
+    input.focus({ preventScroll: true });
+    return;
+  }
   try {
     await sendAction('pc.text', { text }, { timeout: 14000 });
+    // Typing sends the text and then Enter, so there is no separate Send step.
+    sendAction('pc.key', { keys: 'enter' }, { quiet: true }).catch(() => {});
     input.value = '';
     input.focus({ preventScroll: true });
     haptic(7);

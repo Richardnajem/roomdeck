@@ -75,6 +75,9 @@ export class RoomDeck extends EventEmitter {
     this.autoFindTimer = null;
     this.scheduleTimer = null;
     this.scheduleRuns = new Set();
+    this.pcTextFocus = false;
+    this.focusTimer = null;
+    this.focusBusy = false;
     // Injected mock devices (tests) skip the automatic LAN search.
     this.autoDiscoverDevices = !(components.tv || components.onkyo);
   }
@@ -110,6 +113,10 @@ export class RoomDeck extends EventEmitter {
     }
     this.logger?.log('info', 'bridge', `RoomDeck ${this.version} bridge started.`);
     this._startScheduler();
+    if (this.pc && typeof this.pc.textFocus === 'function') {
+      this.focusTimer = setInterval(() => { this._pollTextFocus(); }, 600);
+      this.focusTimer.unref?.();
+    }
     if (this.autoDiscoverDevices && this.cfg.devices.autoFind !== false) {
       const missing = !this.cfg.devices.tv.host || !this.cfg.devices.onkyo.host;
       if (missing) this.autoConfigureDevices().then(() => this._scheduleAutoFind()).catch(() => {});
@@ -280,6 +287,10 @@ export class RoomDeck extends EventEmitter {
     this.autoFindTimer = null;
     if (this.scheduleTimer) clearInterval(this.scheduleTimer);
     this.scheduleTimer = null;
+    if (this.focusTimer) clearInterval(this.focusTimer);
+    this.focusTimer = null;
+    this.pcTextFocus = false;
+    this.focusBusy = false;
     this.broadcastTimer = null;
     this.autoApplyTimer = null;
     this.restartTimer = null;
@@ -293,6 +304,21 @@ export class RoomDeck extends EventEmitter {
     this.clients.clear();
   }
 
+  async _pollTextFocus() {
+    if (this.focusBusy || this.clients.size === 0) return;
+    if (!this.pc || typeof this.pc.textFocus !== 'function') return;
+    this.focusBusy = true;
+    try {
+      const next = Boolean(await this.pc.textFocus());
+      if (next !== this.pcTextFocus) {
+        this.pcTextFocus = next;
+        this.scheduleBroadcast();
+      }
+    } finally {
+      this.focusBusy = false;
+    }
+  }
+
   snapshot() {
     // The phone config only changes when a new config object replaces this.cfg, so cache it.
     if (!this._pubCfg || this._pubCfg.cfg !== this.cfg) {
@@ -303,7 +329,7 @@ export class RoomDeck extends EventEmitter {
       version: this.version,
       now: new Date(this.now()).toISOString(),
       config: this._pubCfg.value,
-      pc: this.pc?.snapshot?.() ?? null,
+      pc: this.pc?.snapshot?.() ? { ...this.pc.snapshot(), textFocus: this.pcTextFocus } : null,
       tv: this.tv.snapshot?.() ?? null,
       onkyo: this.onkyo.snapshot?.() ?? null,
       update: this.updater?.snapshot?.() ?? { ...UPDATE_PLACEHOLDER, current: this.version },
