@@ -183,7 +183,8 @@ export class LegacyFrameParser {
   }
 
   push(chunk) {
-    this.buffer = Buffer.concat([this.buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, data]) : data;
     const frames = [];
     while (this.buffer.length >= 5) {
       const nameLen = this.buffer.readUInt16LE(1);

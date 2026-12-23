@@ -180,6 +180,7 @@ export function defaultConfig() {
       pointerSpeed: 1,
       autoUpdate: true,
       autoReconnect: true,
+      startOnBoot: true,
       design: 'classic',
       widgets: { status: true, routines: true, media: true, onkyo: true },
       widgetsByTab: {
@@ -447,7 +448,7 @@ export function applyConfigPatch(cfg, patch) {
       if (![60, 75, 85].includes(v)) throw new Error('Dim level must be 60, 75 or 85 percent.');
       next.ui.dimLevel = v;
     }
-    for (const key of ['keepAwake', 'haptics', 'autoUpdate', 'autoReconnect', 'checklistDone', 'pixelShift']) {
+    for (const key of ['keepAwake', 'haptics', 'autoUpdate', 'autoReconnect', 'startOnBoot', 'checklistDone', 'pixelShift']) {
       if (key in ui) next.ui[key] = Boolean(ui[key]);
     }
     if ('design' in ui) next.ui.design = pickEnum(ui.design, DESIGNS, 'Design');

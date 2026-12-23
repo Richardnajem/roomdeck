@@ -210,7 +210,10 @@ export class RoomDeck extends EventEmitter {
     if (!wantTv && !wantOnkyo) return;
     this.autoConfiguring = true;
     try {
-      const results = await this.discoveryFn({});
+      const types = [];
+      if (wantTv) types.push('tv');
+      if (wantOnkyo) types.push('onkyo');
+      const results = await this.discoveryFn({ types });
       const oldCfg = this.cfg;
       const next = structuredClone(this.cfg);
       // Prefer a device at the saved address so another TV in the house is never picked by mistake.
@@ -291,11 +294,15 @@ export class RoomDeck extends EventEmitter {
   }
 
   snapshot() {
+    // The phone config only changes when a new config object replaces this.cfg, so cache it.
+    if (!this._pubCfg || this._pubCfg.cfg !== this.cfg) {
+      this._pubCfg = { cfg: this.cfg, value: publicConfig(this.cfg) };
+    }
     return {
       type: 'state',
       version: this.version,
       now: new Date(this.now()).toISOString(),
-      config: publicConfig(this.cfg),
+      config: this._pubCfg.value,
       pc: this.pc?.snapshot?.() ?? null,
       tv: this.tv.snapshot?.() ?? null,
       onkyo: this.onkyo.snapshot?.() ?? null,
@@ -721,6 +728,7 @@ export class RoomDeck extends EventEmitter {
       this.updater.check();
     }
     if (this.updater) this.updater.autoApply = Boolean(next.ui.autoUpdate);
+    this.emit('config', next);
     this._maybeAutoApply();
   }
 

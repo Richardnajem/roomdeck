@@ -23,6 +23,8 @@ let info = null;
 let logger = null;
 let bridgeCfg = null;
 let quitting = false;
+// Launched by Windows at sign-in: start the bridge and stay in the tray.
+const HIDDEN_START = process.argv.includes('--hidden');
 
 const dataDir = path.join(app.getPath('userData'), 'data');
 process.env.ROOMDECK_DATA_DIR = dataDir;
@@ -37,6 +39,7 @@ async function startBridge() {
   const { createRoomDeckServer } = await import('../src/app.js');
   const cfg = loadConfig(dataDir);
   bridgeCfg = cfg;
+  applyAutoStart(cfg);
   logger = new ActivityLog();
   const httpsPort = Number(process.env.ROOMDECK_HTTPS_PORT || 8443);
   const httpPort = Number(process.env.ROOMDECK_HTTP_PORT || 8080);
@@ -52,7 +55,21 @@ async function startBridge() {
     desktopLocal: true,
     autoPorts: !process.env.ROOMDECK_HTTPS_PORT && !process.env.ROOMDECK_HTTP_PORT
   });
+  server.deck.on('config', (next) => {
+    bridgeCfg = next;
+    applyAutoStart(next);
+  });
   info = await server.start();
+}
+
+/** Start the desktop app (and its bridge) when the user signs in to Windows. */
+function applyAutoStart(cfg) {
+  if (process.platform !== 'win32') return;
+  const enabled = cfg?.ui?.startOnBoot !== false;
+  try {
+    const args = app.isPackaged ? ['--hidden'] : [app.getAppPath(), '--hidden'];
+    app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath, args });
+  } catch { /* login item is optional */ }
 }
 
 function trustLocalBridge() {
@@ -205,7 +222,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs')
     }
   });
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  if (!HIDDEN_START) mainWindow.once('ready-to-show', () => mainWindow?.show());
   mainWindow.on('close', (event) => {
     // Closing the window hides it to the tray. The bridge keeps running so the phone can still control the TV and receiver.
     if (quitting) return;

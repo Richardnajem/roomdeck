@@ -52,7 +52,7 @@ function blankState() {
         pc: { name: 'Acer Predator Helios Neo 16S AI', mac: '', apps: [] }
       },
       ui: {
-        autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true, autoReconnect: true, design: 'classic',
+        autoDimSeconds: 60, dimLevel: 75, keepAwake: true, haptics: true, pointerSpeed: 1, autoUpdate: true, autoReconnect: true, startOnBoot: true, design: 'classic',
         widgets: { status: true, routines: true, media: true, onkyo: true },
         widgetsByTab: {
           pc: { status: true, routines: true, media: true, onkyo: true },
@@ -1571,6 +1571,7 @@ function closeSheet() {
   backdrop.setAttribute('aria-hidden', 'true');
   $('sheetBody').innerHTML = '';
   $('sheetTitle').textContent = '';
+  try { if (history.state?.roomdeckSheet) history.replaceState(null, ''); } catch { /* ignore */ }
 }
 
 /** Android hardware back button: close a dialog or sheet first, never the whole app. */
@@ -1802,6 +1803,7 @@ function settingsTemplate() {
         <span id="settingsUpdateAction"></span>
       </div>
       <label class="inline-toggle" style="margin-top:4px"><span>Automatically update bridge when idle<small>Checks the release feed at startup and every 6 hours. A git checkout pulls and restarts when no phone is connected.</small></span><input id="chkAutoUpdate" class="switch" type="checkbox"${ui.autoUpdate ? ' checked' : ''}></label>
+      ${DESKTOP_APP ? `<label class="inline-toggle"><span>Start RoomDeck when Windows starts<small>Starts the desktop app and its bridge hidden in the tray when you sign in to Windows.</small></span><input id="chkStartOnBoot" class="switch" type="checkbox"${ui.startOnBoot !== false ? ' checked' : ''}></label>` : ''}
       <details style="margin-top:6px"><summary class="card-sub" style="cursor:pointer">Advanced · release feed URL</summary>
         <div class="field" style="margin-top:7px"><label for="setFeedUrl">Update feed (https). Empty = default GitHub feed.</label><input id="setFeedUrl" class="input" type="url" inputmode="url" placeholder="https://api.github.com/repos/…/releases/latest" value="${esc(c.update?.feedUrl || '')}"></div>
       </details>
@@ -1943,7 +1945,8 @@ function readSettingsForm() {
       keepAwake: checked('chkKeepAwake'),
       haptics: checked('chkHaptics'),
       autoUpdate: checked('chkAutoUpdate'),
-      autoReconnect: checked('chkAutoReconnect')
+      autoReconnect: checked('chkAutoReconnect'),
+      ...(DESKTOP_APP ? { startOnBoot: checked('chkStartOnBoot') } : {})
     },
     update: { feedUrl: val('setFeedUrl') }
   };

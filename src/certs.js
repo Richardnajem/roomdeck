@@ -77,7 +77,12 @@ function certCovers(certPem, ips, dnsNames, minDaysLeft = 30) {
   }
 }
 
+let addressCache = { at: 0, list: null };
+
 export function localAddresses() {
+  // Cache for a few seconds: UDP discovery and the setup page ask often.
+  const cachedAt = Date.now();
+  if (addressCache.list && cachedAt - addressCache.at < 5000) return addressCache.list.slice();
   const found = new Map();
   for (const [name, entries] of Object.entries(os.networkInterfaces())) {
     for (const entry of entries || []) {
@@ -102,7 +107,9 @@ export function localAddresses() {
   const ranked = [...found.entries()]
     .sort((a, b) => score(b[0], b[1]) - score(a[0], a[1]))
     .map(([ip]) => ip);
-  return ['127.0.0.1', ...ranked];
+  const list = ['127.0.0.1', ...ranked];
+  addressCache = { at: cachedAt, list };
+  return list.slice();
 }
 
 /**

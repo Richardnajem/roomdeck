@@ -246,7 +246,8 @@ export class PcController extends EventEmitter {
 
   async _probe() {
     const next = await probeRemoteMouse(this.remoteMouseHost, this.remoteMousePort);
-    if (JSON.stringify(next) !== JSON.stringify(this.state.remoteMouse)) {
+    const cur = this.state.remoteMouse || {};
+    if (cur.running !== next.running || cur.version !== next.version || cur.authRequired !== next.authRequired) {
       this.state.remoteMouse = next;
       this._emit();
     }

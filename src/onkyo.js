@@ -85,7 +85,8 @@ export class EiscpStreamParser {
   }
 
   push(chunk) {
-    this.buffer = Buffer.concat([this.buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, data]) : data;
     const messages = [];
     while (this.buffer.length >= 16) {
       if (this.buffer.subarray(0, 4).toString('ascii') !== 'ISCP') {

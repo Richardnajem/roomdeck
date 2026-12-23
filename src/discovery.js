@@ -85,38 +85,46 @@ async function mapLimit(items, limit, worker) {
  */
 export async function discoverDevices({
   onkyoTimeoutMs = 1300,
-  portTimeoutMs = 320,
+  portTimeoutMs = 280,
   enablePortScan = true,
+  types = ['tv', 'onkyo'],
   onkyoDiscovery = discoverOnkyo,
   probe = probePort,
   addresses = scanAddresses(),
-  concurrency = 80
+  concurrency = 96
 } = {}) {
+  const wantTv = types.includes('tv');
+  const wantOnkyo = types.includes('onkyo');
   const results = new Map();
   const push = (item) => {
     const key = `${item.type}:${item.host}:${item.protocol || ''}:${item.port || ''}`;
     if (!results.has(key)) results.set(key, item);
   };
 
-  const onkyoPromise = onkyoDiscovery({ timeoutMs: onkyoTimeoutMs })
-    .then((items) => items.forEach(push))
-    .catch(() => {});
-
-  if (enablePortScan) {
-    const ports = [55000, 8002, 8001, 60128];
-    await mapLimit(addresses, concurrency, async (host) => {
-      const probeResults = await Promise.all(ports.map((port) => probe(host, port, portTimeoutMs)));
-      const open = ports.filter((_, i) => probeResults[i]);
-      for (const item of classifyOpenPorts(host, open)) push(item);
-      if (open.includes(60128)) {
-        // An open receiver port without a UDP answer is still worth offering; the model fills in after saving.
-        if (![...results.values()].some((r) => r.type === 'onkyo' && r.host === host)) {
-          push({ type: 'onkyo', host, port: 60128, label: 'Onkyo receiver', detail: 'eISCP on port 60128' });
-        }
-      }
-    });
+  // Ask Onkyo receivers first: one UDP broadcast is faster than a port scan.
+  if (wantOnkyo) {
+    await onkyoDiscovery({ timeoutMs: onkyoTimeoutMs })
+      .then((items) => items.forEach(push))
+      .catch(() => {});
   }
 
-  await onkyoPromise;
+  if (enablePortScan) {
+    const ports = [];
+    if (wantTv) ports.push(55000, 8002, 8001);
+    // Only port-scan for an Onkyo when the UDP reply did not arrive.
+    if (wantOnkyo && ![...results.values()].some((r) => r.type === 'onkyo')) ports.push(60128);
+    if (ports.length) {
+      await mapLimit(addresses, concurrency, async (host) => {
+        const probeResults = await Promise.all(ports.map((port) => probe(host, port, portTimeoutMs)));
+        const open = ports.filter((_, i) => probeResults[i]);
+        for (const item of classifyOpenPorts(host, open)) push(item);
+        if (open.includes(60128)) {
+          // An open receiver port without a UDP answer is still worth offering; the model fills in after saving.
+          push({ type: 'onkyo', host, port: 60128, label: 'Onkyo receiver', detail: 'eISCP on port 60128' });
+        }
+      });
+    }
+  }
+
   return [...results.values()];
 }
