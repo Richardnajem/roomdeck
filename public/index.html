@@ -116,8 +116,8 @@
 
   <div class="banners">
     <div id="appUpdateBanner" class="banner accent hidden">
-      <span id="appUpdateText">App update ready</span>
-      <button class="banner-btn" type="button" data-action="reload-app">Reload</button>
+      <span id="appUpdateText">Update this app</span>
+      <button class="banner-btn" type="button" data-action="reload-app">Update now</button>
     </div>
     <div id="bridgeUpdateBanner" class="banner hidden">
       <span id="bridgeUpdateText"></span>
@@ -125,7 +125,7 @@
     </div>
     <div id="apkUpdateBanner" class="banner accent hidden">
       <span id="apkUpdateText"></span>
-      <span class="banner-actions"><button class="banner-btn" type="button" data-action="apk-update">Install</button></span>
+      <span class="banner-actions"><button class="banner-btn" type="button" data-action="apk-update">Update</button></span>
     </div>
     <div id="offlineBanner" class="banner warn hidden">
       <span>Bridge offline. Reconnecting…</span>
@@ -200,7 +200,7 @@
       </div>
       <div class="meta-line">
         <span id="tvMeta">Remote not set up</span>
-        <button class="link-btn" type="button" data-action="tv-reconnect">Reconnect</button>
+        <button class="link-btn" type="button" data-action="tv-reconnect" title="Reconnect and find the TV again if its IP changed">Reconnect</button>
       </div>
       <div id="tvNotice" class="notice hidden"></div>
       <div id="widgets-tv" class="widgets"></div>
@@ -287,6 +287,7 @@
         </div>
         <div class="hero-actions">
           <button id="onkyoMuteBtn" class="soft-btn" type="button" data-action="onkyo-mute">Mute</button>
+          <button class="soft-btn" type="button" data-action="onkyo-reconnect"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Reconnect</button>
           <button class="soft-btn" type="button" data-action="onkyo-refresh"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Refresh state</button>
         </div>
       </div>

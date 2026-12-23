@@ -291,6 +291,9 @@ let openSheetName = null;
 let widgetsSheetTab = 'pc';
 let apkUpdate = null;
 let lastApkCheck = 0;
+let apkInstalling = false;
+let apkInstallStage = '';
+const APK_AUTO_KEY = 'roomdeck.apk.auto.v1';
 let modalOpen = false;
 let logEntries = [];
 let unreadLogs = 0;
@@ -877,8 +880,16 @@ function apkUpdatePlugin() {
   return window.Capacitor?.Plugins?.AppUpdate || null;
 }
 
-/** Auto-detect a newer APK on GitHub and show an install banner. */
-async function checkAndroidUpdate({ silent = true } = {}) {
+function shouldAutoInstallApk(version) {
+  try {
+    const last = JSON.parse(localStorage.getItem(APK_AUTO_KEY) || 'null');
+    if (last && last.version === version && Date.now() - Number(last.at || 0) < 12 * 60 * 60 * 1000) return false;
+  } catch { /* treat as never tried */ }
+  return true;
+}
+
+/** Auto-detect a newer APK on GitHub and show a small "Update this app" banner. */
+async function checkAndroidUpdate({ silent = true, autoInstall = true } = {}) {
   const plugin = apkUpdatePlugin();
   if (!plugin) return;
   lastApkCheck = Date.now();
@@ -890,32 +901,57 @@ async function checkAndroidUpdate({ silent = true } = {}) {
     if (latest && /^https:\/\//.test(apkUrl) && versionIsNewer(latest, current)) {
       apkUpdate = { version: latest, url: apkUrl, current };
       renderBanners();
-      if (!silent) toast(`RoomDeck ${latest} is available on GitHub.`);
+      if (!silent) toast(`RoomDeck ${latest} is available.`);
+      // Opening the app is enough: download and open the Android installer by itself.
+      if (autoInstall && !apkInstalling && apkInstallStage !== 'installer' && shouldAutoInstallApk(latest)) {
+        installAndroidUpdate({ auto: true }).catch(() => {});
+      }
     } else {
-      if (apkUpdate) { apkUpdate = null; renderBanners(); }
+      if (apkUpdate) { apkUpdate = null; apkInstallStage = ''; renderBanners(); }
       if (!silent) toast(`RoomDeck ${current} is the latest version.`);
     }
   } catch (e) {
-    if (!silent) toast(e?.message || 'Could not check GitHub for updates.', true);
+    if (!silent) toast(e?.message || 'Could not check for updates. Check the phone internet.', true);
   }
 }
 
-async function installAndroidUpdate() {
+async function installAndroidUpdate({ auto = false } = {}) {
   const plugin = apkUpdatePlugin();
   if (!plugin) { toast('Updating needs the RoomDeck Android app.', true); return; }
+  if (apkInstalling) return;
+  apkInstalling = true;
   try {
-    haptic(6);
+    if (!auto) haptic(6);
     let url = apkUpdate?.url || '';
     if (!url) {
       const release = await plugin.latest();
       url = String(release?.apkUrl || '');
     }
     if (!/^https:\/\//.test(url)) throw new Error('No RoomDeck APK found in the latest release.');
+    const info = await plugin.info();
+    if (info && info.canInstall === false) {
+      apkInstallStage = 'permission';
+      renderBanners();
+      // The plugin opens the Android "install unknown apps" page for RoomDeck.
+      await plugin.install({ url }).catch(() => {});
+      toast('Allow RoomDeck to install apps, then come back. The update starts by itself.', true);
+      return;
+    }
+    apkInstallStage = 'downloading';
+    renderBanners();
     toast(`Downloading RoomDeck ${apkUpdate?.version || ''}…`.replace('  ', ' '));
     await plugin.install({ url });
+    apkInstallStage = 'installer';
+    try { localStorage.setItem(APK_AUTO_KEY, JSON.stringify({ version: apkUpdate?.version || '', at: Date.now() })); } catch { /* ignore */ }
+    renderBanners();
     toast('Android installer opened. Tap Install.');
   } catch (e) {
+    apkInstallStage = '';
+    renderBanners();
     toast(e?.message || 'Update failed. Try again.', true);
+  } finally {
+    apkInstalling = false;
+    renderBanners();
   }
 }
 
@@ -1732,7 +1768,8 @@ function settingsTemplate() {
       <div class="btn-row"><button class="btn small" type="button" data-action="onkyo-reconnect"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Reconnect receiver</button></div>
     </div>
 
-    <label class="inline-toggle"><span>Find TV and Onkyo automatically<small>Searches the local network when an address is empty. Keeps trying every minute.</small></span><input id="chkAutoFind" class="switch" type="checkbox"${c.devices.autoFind !== false ? ' checked' : ''}></label>
+    <label class="inline-toggle"><span>Find TV and Onkyo automatically<small>Searches the local network when an address is empty or a device stops answering. Saves a new address by itself when the IP changes.</small></span><input id="chkAutoFind" class="switch" type="checkbox"${c.devices.autoFind !== false ? ' checked' : ''}></label>
+    <p class="card-sub">Why the IP changes: your router gives each device a temporary address (DHCP). After a router restart or a long time off, the TV or receiver can get a new one. With this on, RoomDeck finds the new address and saves it. For a fixed address, reserve one for the TV and receiver in your router's DHCP settings.</p>
     <div class="btn-row">
       <button class="btn" type="button" data-action="auto-find-devices"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>Auto-find TV & Onkyo</button>
       <button class="btn" type="button" data-action="discover-start"><svg class="icon tiny-icon"><use href="#i-refresh"/></svg>List devices</button>
@@ -2029,7 +2066,18 @@ function renderBanners() {
   if (apkBanner) {
     const showApk = Boolean(apkUpdate?.version);
     apkBanner.classList.toggle('hidden', !showApk);
-    if (showApk && $('apkUpdateText')) $('apkUpdateText').textContent = `Android update ${apkUpdate.version} is available`;
+    if (showApk) {
+      const text = apkInstallStage === 'downloading' ? `Downloading update ${apkUpdate.version}…`
+        : apkInstallStage === 'installer' ? `Update ${apkUpdate.version} ready. Tap Install on the Android screen.`
+          : apkInstallStage === 'permission' ? `Allow app installs to update to ${apkUpdate.version}.`
+            : `Update this app to ${apkUpdate.version}`;
+      if ($('apkUpdateText')) $('apkUpdateText').textContent = text;
+      const btn = apkBanner.querySelector('[data-action="apk-update"]');
+      if (btn) {
+        btn.textContent = apkInstallStage === 'downloading' ? 'Downloading…' : apkInstallStage === 'installer' ? 'Install again' : 'Update';
+        btn.disabled = apkInstalling || apkInstallStage === 'downloading';
+      }
+    }
   }
   updateBannersWrap();
   syncSettingsLive();
@@ -2091,7 +2139,7 @@ function render() {
       ? 'Look at the TV. A connection request from <strong>RoomDeck</strong> is waiting. Choose <strong>Allow</strong> with the TV remote.'
       : 'Look at the TV and choose <strong>Allow</strong> for RoomDeck. This is only needed once.');
   } else if (!tv.connected && tv.lastError && !/Checking how to reach/i.test(tv.lastError)) {
-    setNotice('tvNotice', `${esc(tv.lastError)} ${tv.activeProtocol === 'legacy' || !tv.activeProtocol ? '' : 'If the TV is in standby, use Wake TV. '}${SETTINGS_BTN}`, true);
+    setNotice('tvNotice', `${esc(tv.lastError)} ${tv.activeProtocol === 'legacy' || !tv.activeProtocol ? '' : 'If the TV is in standby, use Wake TV. '}<button class="notice-btn" type="button" data-action="tv-reconnect">Reconnect</button> ${SETTINGS_BTN}`, true);
   } else {
     setNotice('tvNotice', '');
   }
@@ -2114,7 +2162,7 @@ function render() {
   if (!on.configured) {
     setNotice('onkyoNotice', `No receiver is set yet. Enter the Onkyo IP address in Settings, and turn on Network Standby on the receiver. ${SETTINGS_BTN}`);
   } else if (!on.connected && on.lastError) {
-    setNotice('onkyoNotice', `${esc(on.lastError)} ${SETTINGS_BTN}`, true);
+    setNotice('onkyoNotice', `${esc(on.lastError)} <button class="notice-btn" type="button" data-action="onkyo-reconnect">Reconnect</button> ${SETTINGS_BTN}`, true);
   } else {
     setNotice('onkyoNotice', '');
   }
@@ -2913,6 +2961,99 @@ async function syncWakeLock() {
   }
 }
 
+/* Press and hold volume (TV, media remote, Onkyo) to keep raising or lowering. */
+const holdRepeat = { timer: null, interval: null, el: null, repeated: false };
+
+function holdRepeatRun(el) {
+  const action = el?.dataset?.action;
+  const key = el?.dataset?.key;
+  if (action === 'tv-key' && ['volup', 'voldown', 'chup', 'chdown'].includes(key)) {
+    return () => { if (state.tv?.connected) sendAction('tv.key', { key }, { quiet: true }).catch(() => {}); };
+  }
+  if (action === 'onkyo-volume-step') {
+    return () => { if (state.onkyo?.connected) sendAction('onkyo.volumeStep', { delta: Number(el.dataset.delta) }, { quiet: true }).catch(() => {}); };
+  }
+  if (action === 'onkyo-zone2-step') {
+    return () => {
+      if (!state.onkyo?.connected) return;
+      const level = (state.onkyo.zone2?.volume ?? 40) + Number(el.dataset.delta);
+      sendAction('onkyo.zone2.volume', { level }, { quiet: true }).catch(() => {});
+    };
+  }
+  if (action === 'pc-volume' && el.dataset.direction !== 'mute') {
+    return () => { if (state.pc?.ready) sendAction('pc.volume', { direction: el.dataset.direction }, { quiet: true }).catch(() => {}); };
+  }
+  if (action === 'media-send') {
+    const btn = mediaButtonsConfig().find((b) => b.id === el.dataset.id);
+    if (!btn) return null;
+    if (btn.action === 'pc.volume' && btn.payload?.direction !== 'mute') {
+      return () => { if (state.pc?.ready) sendAction('pc.volume', btn.payload || {}, { quiet: true }).catch(() => {}); };
+    }
+    if (btn.action === 'tv.key' && ['volup', 'voldown'].includes(btn.payload?.key)) {
+      return () => { if (state.tv?.connected) sendAction('tv.key', btn.payload || {}, { quiet: true }).catch(() => {}); };
+    }
+    if (btn.action === 'onkyo.volumeStep' || btn.action === 'onkyo.volume') {
+      return () => { if (state.onkyo?.connected) sendAction(btn.action, btn.payload || {}, { quiet: true }).catch(() => {}); };
+    }
+  }
+  return null;
+}
+
+function stopHoldRepeat({ keepClickGuard = false } = {}) {
+  if (holdRepeat.timer) clearTimeout(holdRepeat.timer);
+  if (holdRepeat.interval) clearInterval(holdRepeat.interval);
+  holdRepeat.timer = null;
+  holdRepeat.interval = null;
+  if (!keepClickGuard) {
+    holdRepeat.el = null;
+    holdRepeat.repeated = false;
+  }
+}
+
+function initVolumeHold() {
+  document.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const el = event.target?.closest?.('[data-action]');
+    if (!el || el.disabled) return;
+    const run = holdRepeatRun(el);
+    if (!run) return;
+    stopHoldRepeat();
+    holdRepeat.el = el;
+    holdRepeat.repeated = false;
+    holdRepeat.timer = setTimeout(() => {
+      holdRepeat.timer = null;
+      holdRepeat.repeated = true;
+      haptic(6);
+      run();
+      holdRepeat.interval = setInterval(run, 170);
+    }, 420);
+  }, { capture: true, passive: true });
+  const end = () => stopHoldRepeat({ keepClickGuard: true });
+  document.addEventListener('pointerup', end, { capture: true, passive: true });
+  document.addEventListener('pointercancel', end, { capture: true, passive: true });
+  document.addEventListener('lostpointercapture', end, { capture: true, passive: true });
+  // A hold already sent its steps: drop the click that comes when the finger lifts.
+  document.addEventListener('click', (event) => {
+    if (!holdRepeat.repeated || !holdRepeat.el) return;
+    if (event.target?.closest?.('[data-action]') !== holdRepeat.el) return;
+    event.preventDefault();
+    event.stopPropagation();
+    holdRepeat.el = null;
+    holdRepeat.repeated = false;
+  }, true);
+  // If the gesture ended without a click (scroll or cancel), clear the guard shortly after.
+  document.addEventListener('pointerup', () => {
+    const el = holdRepeat.el;
+    if (!el || !holdRepeat.repeated) return;
+    setTimeout(() => {
+      if (holdRepeat.el === el && !holdRepeat.timer && !holdRepeat.interval) {
+        holdRepeat.el = null;
+        holdRepeat.repeated = false;
+      }
+    }, 350);
+  }, { capture: true, passive: true });
+}
+
 function initIdle() {
   document.addEventListener('pointerdown', (event) => {
     noteActivity();
@@ -2954,6 +3095,7 @@ function registerServiceWorker() {
   });
   navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((reg) => {
     swRegistration = reg;
+    reg.update().catch(() => {});
     setInterval(() => reg.update().catch(() => {}), 15 * 60 * 1000);
   }).catch(() => {});
 }
@@ -3127,7 +3269,7 @@ async function handleActionClick(target) {
       break;
     }
     case 'onkyo-reconnect':
-      sendAction('onkyo.reconnect').then(() => toast('Reconnecting to the receiver…')).catch(() => {});
+      sendAction('onkyo.reconnect').then(() => toast(state.onkyo?.configured ? 'Reconnecting to the receiver… looking for a new IP if it changed.' : 'Set the receiver IP address first.')).catch(() => {});
       break;
     case 'pc-wake': await wakePc(); break;
     case 'pc-wake-mac': {
@@ -3171,7 +3313,7 @@ async function handleActionClick(target) {
     }
     case 'tv-power': await tvPower(); break;
     case 'tv-reconnect':
-      sendAction('tv.reconnect').then(() => toast(state.tv?.configured ? 'Reconnecting to the TV…' : 'Set the TV IP address first.')).catch(() => {});
+      sendAction('tv.reconnect').then(() => toast(state.tv?.configured ? 'Reconnecting to the TV… looking for a new IP if it changed.' : 'Set the TV IP address first.')).catch(() => {});
       break;
     case 'tv-app':
       if (!state.tv?.connected || state.tv?.activeProtocol !== 'tizen') { toast('Direct app launch needs a connected Tizen TV.', true); break; }
@@ -3421,7 +3563,7 @@ async function handleActionClick(target) {
 
     case 'update-check':
       sendAction('update.check', {}, { timeout: 15000 }).then(() => toast('Update check finished.')).catch(() => {});
-      if (apkUpdatePlugin()) checkAndroidUpdate({ silent: false });
+      if (apkUpdatePlugin()) checkAndroidUpdate({ silent: false, autoInstall: false });
       break;
     case 'apk-update': await installAndroidUpdate(); break;
     case 'update-apply': {
@@ -3459,6 +3601,7 @@ async function boot() {
   initWidgetDrag();
   initSliders();
   initIdle();
+  initVolumeHold();
   if (!NATIVE_APP && !DESKTOP_APP) registerServiceWorker();
   setupInstallPrompt();
 
@@ -3495,8 +3638,9 @@ async function boot() {
     $('pairUpdate')?.classList.remove('hidden');
     $('bridgeUpdate')?.addEventListener('click', () => { updateAndroidApp(); });
     $('pairUpdate')?.addEventListener('click', () => { updateAndroidApp(); });
-    checkAndroidUpdate();
-    setInterval(() => checkAndroidUpdate(), 6 * 60 * 60 * 1000);
+    lastApkCheck = 0;
+    setTimeout(() => { checkAndroidUpdate({ autoInstall: true }).catch(() => {}); }, 900);
+    setInterval(() => checkAndroidUpdate({ autoInstall: true }), 6 * 60 * 60 * 1000);
   }
   const wakeReconnect = () => {
     if (!DESKTOP_APP && !token) return;
@@ -3509,7 +3653,14 @@ async function boot() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     wakeReconnect();
-    if (apkUpdatePlugin() && Date.now() - lastApkCheck > 30 * 60 * 1000) checkAndroidUpdate();
+    if (apkUpdatePlugin()) {
+      if (apkUpdate && apkInstallStage === 'permission' && !apkInstalling) {
+        // Back from the "allow app installs" screen: continue the update by itself.
+        setTimeout(() => { if (apkUpdate && !apkInstalling) installAndroidUpdate({ auto: true }).catch(() => {}); }, 700);
+      } else if (!apkInstalling && Date.now() - lastApkCheck > 30 * 60 * 1000) {
+        checkAndroidUpdate({ autoInstall: true }).catch(() => {});
+      }
+    }
     for (const id of ['bridgeUpdate', 'pairUpdate']) {
       const btn = $(id);
       if (btn && btn.textContent === 'Finish installing…') btn.textContent = 'Update app';

@@ -1,6 +1,6 @@
 {
   "name": "roomdeck",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "private": true,
   "description": "Installable OLED-safe remote for an Acer Predator PC, Samsung UA85S9AR TV and Onkyo TX-NR626 receiver: local bridge, PWA, Windows desktop app and Android app.",
   "main": "electron/main.mjs",

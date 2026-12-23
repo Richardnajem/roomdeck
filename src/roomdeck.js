@@ -110,8 +110,10 @@ export class RoomDeck extends EventEmitter {
     }
     this.logger?.log('info', 'bridge', `RoomDeck ${this.version} bridge started.`);
     this._startScheduler();
-    if (this.autoDiscoverDevices && this.cfg.devices.autoFind !== false && (!this.cfg.devices.tv.host || !this.cfg.devices.onkyo.host)) {
-      this.autoConfigureDevices().then(() => this._scheduleAutoFind()).catch(() => {});
+    if (this.autoDiscoverDevices && this.cfg.devices.autoFind !== false) {
+      const missing = !this.cfg.devices.tv.host || !this.cfg.devices.onkyo.host;
+      if (missing) this.autoConfigureDevices().then(() => this._scheduleAutoFind()).catch(() => {});
+      else this._scheduleAutoFind();
     }
   }
 
@@ -167,56 +169,92 @@ export class RoomDeck extends EventEmitter {
     return { ran, total: steps.length, errors };
   }
 
-  /** Retry the local device search every minute while a TV or receiver address is still missing. */
+  /**
+   * Keep a watch on the TV and receiver. Every 90 s, if one is missing or stopped
+   * answering, search the local network again. If it moved to a new IP (DHCP),
+   * save the new address and reconnect without asking the user.
+   */
   _scheduleAutoFind() {
     if (!this.started || !this.autoDiscoverDevices || this.cfg.devices.autoFind === false) return;
-    if (this.cfg.devices.tv.host && this.cfg.devices.onkyo.host) return;
     if (this.autoFindTimer) return;
     this.autoFindTimer = setTimeout(async () => {
       this.autoFindTimer = null;
-      if (!this.started) return;
-      await this.autoConfigureDevices().catch(() => {});
+      if (!this.started || this.cfg.devices.autoFind === false) return;
+      const tvMissing = !this.cfg.devices.tv.host;
+      const onkyoMissing = !this.cfg.devices.onkyo.host;
+      const tvDown = !tvMissing && this.tv.snapshot?.()?.connected !== true;
+      const onkyoDown = !onkyoMissing && this.onkyo.snapshot?.()?.connected !== true;
+      if (tvMissing || onkyoMissing || tvDown || onkyoDown) {
+        await this.autoConfigureDevices({ heal: true }).catch(() => {});
+      }
       this._scheduleAutoFind();
-    }, 60000);
+    }, 90000);
     this.autoFindTimer.unref?.();
   }
 
   /**
-   * Fill any missing TV / Onkyo address from the local network, save it and connect.
-   * Runs at start so the phone can control the devices without typing IP addresses.
+   * Fill a missing TV / Onkyo address, or (heal / force) update an address that
+   * stopped answering because the device got a new IP from the router.
+   * Saves the result and reconnects the device.
    */
-  async autoConfigureDevices({ force = false } = {}) {
+  async autoConfigureDevices({ force = false, heal = false } = {}) {
     if (this.autoConfiguring) return;
     if (!force && this.cfg.devices.autoFind === false) return;
-    const needTv = !this.cfg.devices.tv.host;
-    const needOnkyo = !this.cfg.devices.onkyo.host;
-    if (!needTv && !needOnkyo) return;
+    const search = force || heal;
+    const tvMissing = !this.cfg.devices.tv.host;
+    const onkyoMissing = !this.cfg.devices.onkyo.host;
+    const tvConnected = this.tv.snapshot?.()?.connected === true;
+    const onkyoConnected = this.onkyo.snapshot?.()?.connected === true;
+    const wantTv = tvMissing || (search && !tvConnected);
+    const wantOnkyo = onkyoMissing || (search && !onkyoConnected);
+    if (!wantTv && !wantOnkyo) return;
     this.autoConfiguring = true;
     try {
       const results = await this.discoveryFn({});
       const oldCfg = this.cfg;
       const next = structuredClone(this.cfg);
-      const foundTv = needTv ? results.find((r) => r.type === 'tv') : null;
-      const foundOnkyo = needOnkyo ? results.find((r) => r.type === 'onkyo') : null;
+      // Prefer a device at the saved address so another TV in the house is never picked by mistake.
+      const pick = (type, host) => {
+        const list = results.filter((r) => r.type === type);
+        return list.find((r) => r.host === host) || list[0] || null;
+      };
+      const foundTv = wantTv ? pick('tv', next.devices.tv.host) : null;
+      const foundOnkyo = wantOnkyo ? pick('onkyo', next.devices.onkyo.host) : null;
+      let tvChanged = false;
+      let onkyoChanged = false;
       if (foundTv) {
-        next.devices.tv.host = foundTv.host;
-        next.devices.tv.protocol = foundTv.protocol || 'auto';
-        next.devices.tv.port = foundTv.port || null;
+        const protocol = foundTv.protocol || 'auto';
+        const port = foundTv.port || null;
+        const cur = next.devices.tv;
+        if (cur.host !== foundTv.host || (cur.host === foundTv.host && (cur.protocol !== protocol || cur.port !== port))) {
+          cur.host = foundTv.host;
+          cur.protocol = protocol;
+          cur.port = port;
+          tvChanged = true;
+        }
       }
       if (foundOnkyo) {
-        next.devices.onkyo.host = foundOnkyo.host;
-        if (foundOnkyo.port) next.devices.onkyo.port = foundOnkyo.port;
+        const cur = next.devices.onkyo;
+        const port = foundOnkyo.port || cur.port || 60128;
+        if (cur.host !== foundOnkyo.host || (cur.host === foundOnkyo.host && cur.port !== port)) {
+          cur.host = foundOnkyo.host;
+          cur.port = port;
+          onkyoChanged = true;
+        }
       }
-      if (foundTv || foundOnkyo) {
+      if (tvChanged || onkyoChanged) {
         this.cfg = next;
         saveConfig(next, this.dataDir);
         await this._applyConfig(oldCfg, next);
         const parts = [];
-        if (foundTv) parts.push(`TV ${foundTv.host}`);
-        if (foundOnkyo) parts.push(`Onkyo ${foundOnkyo.host}`);
-        this.logger?.log('info', 'discovery', `Found ${parts.join(' and ')} on the local network. Saved and connecting.`);
+        if (tvChanged) parts.push(`TV ${next.devices.tv.host}`);
+        if (onkyoChanged) parts.push(`Onkyo ${next.devices.onkyo.host}`);
+        const message = tvMissing || onkyoMissing
+          ? `Found ${parts.join(' and ')} on the local network. Saved and connecting.`
+          : `New address found: ${parts.join(' and ')}. Saved the new address and reconnecting.`;
+        this.logger?.log('info', 'discovery', message);
         this.broadcastState();
-      } else {
+      } else if (tvMissing || onkyoMissing) {
         this.logger?.log('info', 'discovery', 'No TV or Onkyo found on the local network yet.');
       }
     } catch (err) {
@@ -295,10 +333,10 @@ export class RoomDeck extends EventEmitter {
     const id = ++this.clientSeq;
     this.clients.set(ws, { id, ...meta, windowStart: this.now(), count: 0 });
     ws.send(JSON.stringify(this.snapshot()));
-    // A phone just connected: refresh the GitHub release check when it is stale.
+    // The app just opened: check for a newer release at once (at most once a minute).
     if (this.updater && this.cfg.ui?.autoUpdate !== false) {
       const checked = Date.parse(this.updater.snapshot().checkedAt || '');
-      if (!Number.isFinite(checked) || Date.now() - checked > 5 * 60 * 1000) {
+      if (!Number.isFinite(checked) || Date.now() - checked > 60 * 1000) {
         this.updater.check();
       }
     }
@@ -471,7 +509,8 @@ export class RoomDeck extends EventEmitter {
         return {};
 
       case 'tv.reconnect':
-        this.tv.reconnect();
+        this.tv.reconnect?.();
+        this.autoConfigureDevices({ heal: true }).then(() => this.broadcastState()).catch(() => {});
         return {};
 
       /* ---------------- Onkyo receiver ---------------- */
@@ -543,6 +582,7 @@ export class RoomDeck extends EventEmitter {
       case 'onkyo.reconnect':
         if (typeof this.onkyo.reconnect === 'function') this.onkyo.reconnect();
         else this.onkyo.refresh?.();
+        this.autoConfigureDevices({ heal: true }).then(() => this.broadcastState()).catch(() => {});
         return {};
 
       /* ---------------- Settings, discovery, logs, updates ---------------- */
@@ -562,7 +602,7 @@ export class RoomDeck extends EventEmitter {
       }
 
       case 'discover.auto': {
-        await this.autoConfigureDevices({ force: true });
+        await this.autoConfigureDevices({ force: true, heal: true });
         this.broadcastState();
         return {
           config: publicConfig(this.cfg),
