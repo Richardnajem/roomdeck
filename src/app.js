@@ -233,7 +233,9 @@ export async function createRoomDeckServer({
           sendJson(res, 400, { ok: false, error: 'Pairing request is not valid.' }, cors);
           return;
         }
-        if (!checkPairCode(payload.code, cfg)) {
+        // No code supplied: pair automatically over the local network. Any code is still accepted.
+        const supplied = String(payload?.code ?? '').trim();
+        if (supplied && !checkPairCode(supplied, cfg)) {
           limiter.fail(ip);
           logger.log('warn', 'phone', `Wrong pairing code from ${ip}.`);
           sendJson(res, 403, { ok: false, error: 'Wrong pairing code. Use the 6 digits in the RoomDeck window on the PC.' }, cors);
@@ -243,7 +245,7 @@ export async function createRoomDeckServer({
         cfg.pairedAt = new Date().toISOString();
         saveConfig(cfg, dataDir);
         limiter.succeed(ip);
-        logger.log('info', 'phone', `Phone paired from ${ip}.`);
+        logger.log('info', 'phone', supplied ? `Phone paired with code from ${ip}.` : `Phone auto-paired without code from ${ip}.`);
         // Drop any older phone session: one active pairing at a time.
         for (const [ws, meta] of sessions) {
           if (meta.ip !== ip) {

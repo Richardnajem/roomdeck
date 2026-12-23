@@ -8,6 +8,8 @@ Read this before editing. Verify with `npm test` (21 tests: unit + bridge integr
 
 ```
 start.bat              installs deps if missing, runs the bridge, restarts it on exit code 75
+bridge.bat             standalone bridge only (same as start.bat)
+app.bat / dev.bat      desktop Electron app only (starts its own bridge in-process)
 npm start              node src/server.js
 npm run new-code       new pairing code, clears the paired phone
 npm test               node --test tests/*.test.js

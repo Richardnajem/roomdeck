@@ -32,9 +32,9 @@ export function issueToken(cfg) {
   return token;
 }
 
-/** Simple in-memory brake for guessing the six-digit code. */
+/** Optional in-memory brake for guessing the six-digit code. maxAttempts 0 = no limit. */
 export class PairLimiter {
-  constructor({ maxAttempts = 6, windowMs = 60_000, blockMs = 120_000 } = {}) {
+  constructor({ maxAttempts = 0, windowMs = 60_000, blockMs = 120_000 } = {}) {
     this.maxAttempts = maxAttempts;
     this.windowMs = windowMs;
     this.blockMs = blockMs;
@@ -59,6 +59,7 @@ export class PairLimiter {
       entry.count = 0;
       entry.firstAt = now;
     }
+    if (!this.maxAttempts || this.maxAttempts <= 0) return; // unlimited attempts
     entry.count += 1;
     if (entry.count >= this.maxAttempts) {
       entry.blockedUntil = now + this.blockMs;

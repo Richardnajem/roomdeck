@@ -528,6 +528,30 @@ async function pairWithCode(code) {
   return true;
 }
 
+/** Pair with the bridge without a code (local network only). */
+async function autoPairBridge(base = bridgeBase) {
+  try {
+    const res = await fetch(`${base || ''}/api/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* ignore */ }
+    if (res.ok && data.token) {
+      storeToken(data.token);
+      clearUrlCode();
+      return true;
+    }
+  } catch { /* bridge not reachable yet */ }
+  return false;
+}
+
+function setBridgeBase(base) {
+  bridgeBase = base;
+  try { localStorage.setItem(BRIDGE_KEY, base); } catch { /* ignore */ }
+}
+
 function updateBannersWrap() {
   const wrap = document.querySelector('.banners');
   if (!wrap) return;
@@ -550,8 +574,13 @@ function rejectPending(message) {
 function connectWS() {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (!token && !DESKTOP_APP) {
-    if (NATIVE_APP && !bridgeBase) showBridge();
-    else showPair();
+    if (NATIVE_APP && !bridgeBase) { showBridge(); return; }
+    // No code needed: pair with the bridge automatically, then connect.
+    autoPairBridge().then((ok) => {
+      if (ok) { connectWS(); return; }
+      if (NATIVE_APP && !bridgeBase) showBridge();
+      else showPair('Could not pair with the PC automatically. Make sure RoomDeck is open on the PC and both devices are on the same Wi-Fi.');
+    });
     return;
   }
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
@@ -1103,18 +1132,23 @@ async function bootAfterBridge() {
   if (NATIVE_APP) {
     // Open the app at once from the saved state, then connect in the background. No wait on the network.
     showApp();
-    if (bridgeBase) { connectWS(); return; }
     setConn('connecting');
-    discoverBridge().then((found) => {
+    const connectSaved = async () => {
+      if (bridgeBase && await probeBridge(bridgeBase, 1800, 1)) {
+        if (token || await autoPairBridge(bridgeBase)) { connectWS(); return true; }
+      }
+      return false;
+    };
+    if (bridgeBase && token) { connectWS(); return; }
+    if (await connectSaved()) return;
+    discoverBridge().then(async (found) => {
       if (found) {
-        bridgeBase = found;
-        try { localStorage.setItem(BRIDGE_KEY, found); } catch { /* ignore */ }
-        connectWS();
-        return;
+        setBridgeBase(found);
+        if (await autoPairBridge(found)) { connectWS(); return; }
       }
       setConn('offline');
       startOfflineSearch();
-      toast('PC not found yet. You can open the app and change settings while it keeps searching.');
+      toast('PC not found yet. The app keeps searching on Wi-Fi.');
     }).catch(() => { setConn('offline'); startOfflineSearch(); });
     return;
   }
@@ -1126,13 +1160,17 @@ async function bootAfterBridge() {
       return;
     }
   }
-  if (!token) { showPair(); return; }
+  if (!token) {
+    // No code needed: pair with the bridge automatically.
+    if (!(await autoPairBridge())) { showPair('Could not pair with the bridge. Make sure RoomDeck is open on the PC.'); return; }
+  }
   const status = await sessionStatus();
   if (status === 'invalid') {
     clearToken();
     if (URL_CODE) {
       try { await pairWithCode(URL_CODE); showApp(); connectWS(); return; } catch { /* show the pair screen below */ }
     }
+    if (await autoPairBridge()) { showApp(); connectWS(); return; }
     showPair('The pairing is no longer valid. Enter the code shown in the bridge window on the PC.');
     return;
   }
