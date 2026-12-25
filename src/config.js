@@ -305,7 +305,7 @@ export function publicConfig(cfg) {
 }
 
 const ROUTINE_ACTIONS = new Set([
-  'pc.media', 'pc.volume', 'pc.key', 'pc.launch', 'pc.power',
+  'pc.media', 'pc.volume', 'pc.key', 'pc.launch', 'pc.stremioContinue', 'pc.power',
   'tv.key', 'tv.wake', 'tv.app',
   'onkyo.power', 'onkyo.volume', 'onkyo.volumeStep', 'onkyo.mute', 'onkyo.input', 'onkyo.mode', 'onkyo.modeStep', 'onkyo.key',
   'onkyo.zone2.power', 'onkyo.zone2.volume', 'onkyo.zone2.mute', 'onkyo.zone2.input'

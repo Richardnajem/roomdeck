@@ -119,6 +119,7 @@ export class PcController extends EventEmitter {
     this.moveAcc = { x: 0, y: 0 };
     this.scrollAcc = { x: 0, y: 0 };
     this.flushTimer = null;
+    this.idleTimer = null;
   }
 
   snapshot() {
@@ -139,7 +140,7 @@ export class PcController extends EventEmitter {
       this._emit();
       return;
     }
-    this._spawnAgent();
+    // The PowerShell helper costs ~80 MB, so start it only when a client or PC action needs it.
     this._probe();
     if (this.probeTimer) clearInterval(this.probeTimer);
     this.probeTimer = setInterval(() => this._probe(), 30_000);
@@ -156,6 +157,13 @@ export class PcController extends EventEmitter {
     this.flushTimer = null;
     this.moveAcc = { x: 0, y: 0 };
     this.scrollAcc = { x: 0, y: 0 };
+    this._stopAgent();
+    this.state.ready = false;
+  }
+
+  _stopAgent() {
+    this.cancelIdleStop();
+    const wasReady = this.state.ready;
     this._rejectPending('PC helper stopped.');
     if (this.rl) this.rl.close();
     this.rl = null;
@@ -166,6 +174,49 @@ export class PcController extends EventEmitter {
       this.child = null;
     }
     this.state.ready = false;
+    if (wasReady) this._emit();
+  }
+
+  cancelIdleStop() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  /** Stop the PowerShell helper after a period with no client so idle RAM stays low. */
+  scheduleIdleStop(delayMs = 60_000) {
+    this.cancelIdleStop();
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.child && !this.stopped) this._stopAgent();
+    }, delayMs);
+    this.idleTimer.unref?.();
+  }
+
+  /** Start the PowerShell helper if needed. Resolves true when it is ready. */
+  wake(timeoutMs = 8000) {
+    this.cancelIdleStop();
+    if (this.platform !== 'win32' || this.stopped) return Promise.resolve(false);
+    if (this.child && this.state.ready) return Promise.resolve(true);
+    if (!this.child) this._spawnAgent();
+    if (this.state.ready) return Promise.resolve(true);
+    if (!this.child) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        this.off('state', onState);
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const onState = () => {
+        if (this.state.ready) finish(true);
+        else if (!this.child) finish(false);
+      };
+      const timer = setTimeout(() => finish(this.state.ready), timeoutMs);
+      timer.unref?.();
+      this.on('state', onState);
+    });
   }
 
   _rejectPending(message) {
@@ -372,14 +423,17 @@ export class PcController extends EventEmitter {
     return Promise.resolve();
   }
 
-  launch(preset) {
+  launch(preset, extraArgs = []) {
     this._requireReady();
     const name = String(preset || '').toLowerCase();
     const app = PC_LAUNCHERS[name];
     if (!app) throw new Error('Unknown app preset.');
     if (app.kind === 'url') return this.openUrl(app.target);
     let exe = resolveAppTarget(app.target, app.candidates || []);
-    let args = app.args || [];
+    const extra = (Array.isArray(extraArgs) ? extraArgs : [])
+      .map((value) => String(value ?? ''))
+      .filter((value) => value && !/[\r\n]/.test(value));
+    let args = [...(app.args || []), ...extra];
     if (app.kind === 'terminal') {
       exe = 'powershell.exe';
     }
@@ -387,6 +441,14 @@ export class PcController extends EventEmitter {
     child.on?.('error', (err) => this._log('error', `Could not open ${app.label}: ${err.message}`));
     child.unref?.();
     return Promise.resolve();
+  }
+
+  /** Press the Resume button on the open Stremio details page for this title (keeps the existing stream). */
+  resumeStremio(title = '') {
+    this._requireReady();
+    const name = String(title ?? '').trim();
+    const arg = name ? ` ${Buffer.from(name, 'utf8').toString('base64')}` : '';
+    return this._call(`stremio-resume${arg}`, 26_000);
   }
 
   /** Open a user-added app: a web link or a program path with optional arguments. */

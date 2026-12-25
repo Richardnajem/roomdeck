@@ -334,6 +334,38 @@ function Test-TextFocus {
     return $false
 }
 
+function Find-StremioResume([string]$wanted = '') {
+    if (-not $uiaReady) { return $null }
+    # When a title is given, press Resume only after the window shows that item, so a page that was
+    # already open (Stremio running on another details page or on the player) is never mis-clicked.
+    $needle = if ($wanted) { $wanted.Trim().ToLowerInvariant() } else { '' }
+    $checkTitle = ($needle.Length -ge 3)
+    $procs = @(Get-Process -Name 'stremio-shell-ng', 'stremio' -ErrorAction SilentlyContinue)
+    foreach ($p in $procs) {
+        if ($p.MainWindowHandle -eq [IntPtr]::Zero) { continue }
+        $root = $null
+        try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle) } catch { }
+        if ($null -eq $root) { continue }
+        $all = $null
+        try { $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) } catch { }
+        if ($null -eq $all) { continue }
+        $resume = $null
+        $titleSeen = -not $checkTitle
+        foreach ($row in $all) {
+            try {
+                $name = [string]$row.Current.Name
+                $help = [string]$row.Current.HelpText
+                if ($null -eq $resume -and ($help -eq 'Resume' -or $name -match '^Resume\b')) { $resume = $row }
+                if (-not $titleSeen -and $name) {
+                    if ($name.ToLowerInvariant().Contains($needle)) { $titleSeen = $true }
+                }
+                if ($null -ne $resume -and $titleSeen) { return $resume }
+            } catch { }
+        }
+    }
+    return $null
+}
+
 Write-Output 'READY'
 
 while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -392,6 +424,38 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             }
             'focus' {
                 if (Test-TextFocus) { Write-Output "$id`tOK`ttext" } else { Write-Output "$id`tOK`tnone" }
+            }
+            'stremio-resume' {
+                if (-not $uiaReady) { throw 'Stremio control needs Windows UI Automation.' }
+                $wanted = ''
+                if ($arg) {
+                    try { $wanted = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($arg)) } catch { $wanted = '' }
+                }
+                $deadline = (Get-Date).AddSeconds(22)
+                $el = $null
+                while ((Get-Date) -lt $deadline -and $null -eq $el) {
+                    $proc = @(Get-Process -Name 'stremio-shell-ng', 'stremio' -ErrorAction SilentlyContinue) | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+                    if ($proc) {
+                        try { [void][RoomDeckInput]::Activate($proc.MainWindowTitle) } catch { }
+                        $el = Find-StremioResume $wanted
+                    }
+                    if ($null -eq $el) { Start-Sleep -Milliseconds 500 }
+                }
+                if ($null -eq $el) {
+                    if ($wanted) { throw "Stremio did not show the Resume button for the item on this page. Open Stremio and sign in." }
+                    throw 'Stremio did not show a Resume button. Open Stremio and sign in.'
+                }
+                $inv = $null
+                if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+                    $inv.Invoke()
+                    Write-Output "$id`tOK"
+                } else {
+                    $sel = $null
+                    if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sel)) {
+                        $sel.Select()
+                        Write-Output "$id`tOK"
+                    } else { throw 'The Stremio Resume button cannot be pressed.' }
+                }
             }
             default { throw "Unknown command: $name" }
         }

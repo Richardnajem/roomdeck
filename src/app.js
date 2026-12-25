@@ -297,7 +297,7 @@ export async function createRoomDeckServer({
       const ip = req.socket.remoteAddress || 'unknown';
       sessions.set(ws, { ip });
       ws.on('close', () => sessions.delete(ws));
-      deck.addClient(ws, { ip });
+      deck.addClient(ws, { ip, desktopLocal: localDesktop });
     });
   });
 

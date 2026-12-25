@@ -7,6 +7,7 @@ import { SamsungController, TV_KEYS, TIZEN_APPS, sendWakeOnLan } from './samsung
 import { PC_LAUNCHERS, PcController } from './pc.js';
 import { TokenStore } from './store.js';
 import { discoverDevices } from './discovery.js';
+import { firstContinueWatching, buildStremioLink } from './stremio.js';
 import { DEFAULT_FEED_URL } from './updater.js';
 
 export const maxMessageBytes = 48 * 1024;
@@ -304,6 +305,18 @@ export class RoomDeck extends EventEmitter {
     this.clients.clear();
   }
 
+  async _wakePc() {
+    if (!this.pc || typeof this.pc.wake !== 'function') return;
+    this.pc.cancelIdleStop?.();
+    await Promise.resolve(this.pc.wake()).catch(() => false);
+    // A scheduled routine has no connected client: stop the helper again after a minute idle.
+    if (this.clients.size === 0) this.pc.scheduleIdleStop?.(60_000);
+  }
+
+  _pcIdle() {
+    if (this.clients.size === 0) this.pc?.scheduleIdleStop?.(60_000);
+  }
+
   async _pollTextFocus() {
     if (this.focusBusy || this.clients.size === 0) return;
     if (!this.pc || typeof this.pc.textFocus !== 'function') return;
@@ -365,6 +378,7 @@ export class RoomDeck extends EventEmitter {
   addClient(ws, meta = {}) {
     const id = ++this.clientSeq;
     this.clients.set(ws, { id, ...meta, windowStart: this.now(), count: 0 });
+    this._wakePc();
     ws.send(JSON.stringify(this.snapshot()));
     // The app just opened: check for a newer release at once (at most once a minute).
     if (this.updater && this.cfg.ui?.autoUpdate !== false) {
@@ -384,10 +398,12 @@ export class RoomDeck extends EventEmitter {
     });
     ws.on('close', () => {
       this.clients.delete(ws);
+      this._pcIdle();
       this._maybeAutoApply();
     });
     ws.on('error', () => {
       this.clients.delete(ws);
+      this._pcIdle();
     });
   }
 
@@ -439,6 +455,7 @@ export class RoomDeck extends EventEmitter {
 
   async handleAction(action, p = {}, ws = null) {
     if (typeof action !== 'string') throw new Error('Missing action.');
+    if (action.startsWith('pc.') && action !== 'pc.wake') await this._wakePc();
     const require = (obj, name) => {
       if (!obj || typeof obj !== 'object') throw new Error('The PC helper is not ready.');
       if (typeof obj[name] !== 'function') throw new Error('This control is not available.');
@@ -488,6 +505,16 @@ export class RoomDeck extends EventEmitter {
         }
         await require(this.pc, 'launch').launch(p.preset);
         return {};
+      }
+
+      case 'pc.stremioContinue': {
+        const item = await firstContinueWatching();
+        // Open the details page (or hand the link to the running Stremio), then press its own Resume button:
+        // no stream picker, same stream as before. The helper polls for the page, so there is no fixed wait here.
+        await require(this.pc, 'launch').launch('stremio', [buildStremioLink(item)]);
+        await require(this.pc, 'resumeStremio').resumeStremio(item.name);
+        this.logger?.log('info', 'pc', `Stremio: playing "${item.name}" from Continue Watching.`);
+        return { id: item.id, title: item.name, type: item.type, link: item.link };
       }
 
       case 'pc.openUrl':
@@ -780,15 +807,25 @@ export class RoomDeck extends EventEmitter {
     this.broadcastState();
   }
 
+  /** Clients that are a phone or a browser, not the desktop app's own shell. */
+  _phoneClientCount() {
+    let count = 0;
+    for (const meta of this.clients.values()) {
+      if (!meta?.desktopLocal) count += 1;
+    }
+    return count;
+  }
+
   _maybeAutoApply() {
     if (!this.updater || this.restarting || this.autoApplyTried) return;
     const u = this.updater.snapshot();
-    if (!u.available || !u.canApply || !this.cfg.ui.autoUpdate || this.clients.size > 0) return;
+    // The desktop app keeps its own window connected all the time; only a phone blocks the update.
+    if (!u.available || !u.canApply || !this.cfg.ui.autoUpdate || this._phoneClientCount() > 0) return;
     if (this.autoApplyTimer) return;
     this.autoApplyTimer = setTimeout(async () => {
       this.autoApplyTimer = null;
       const current = this.updater.snapshot();
-      if (this.restarting || this.autoApplyTried || this.clients.size > 0 || !current.available || !current.canApply || !this.cfg.ui.autoUpdate) return;
+      if (this.restarting || this.autoApplyTried || this._phoneClientCount() > 0 || !current.available || !current.canApply || !this.cfg.ui.autoUpdate) return;
       this.autoApplyTried = true;
       try {
         await this.updater.apply();

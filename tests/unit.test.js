@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 
 import {
   applyConfigPatch, cleanHost, cleanMac, cleanPort, defaultConfig, loadConfig, publicConfig, resetPairing, saveConfig
@@ -18,6 +19,8 @@ import {
 import { classifyOpenPorts } from '../src/discovery.js';
 import { RoomDeck } from '../src/roomdeck.js';
 import { compareVersions, parseFeed, Updater } from '../src/updater.js';
+import { buildStremioLink, firstContinueWatching, readStremioAuthKey } from '../src/stremio.js';
+import { PcController } from '../src/pc.js';
 
 const tmp = (t, prefix = 'roomdeck-') => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -412,4 +415,123 @@ test('bridge: missing TV and Onkyo addresses are found on the LAN and saved', as
   assert.equal(saved.devices.tv.host, '192.168.1.50');
   assert.equal(saved.devices.onkyo.host, '192.168.1.60');
   assert.ok(entries.some((e) => /Found TV 192\.168\.1\.50 and Onkyo 192\.168\.1\.60/.test(e.message)));
+});
+
+test('routines: Stremio continue step and Onkyo Volume +1 are allowed', (t) => {
+  const dir = tmp(t);
+  const cfg = loadConfig(dir);
+  const next = applyConfigPatch(cfg, {
+    routines: [{
+      name: 'Stremio night',
+      steps: [
+        { action: 'onkyo.power', payload: { on: true }, delayMs: 700 },
+        { action: 'onkyo.input', payload: { code: '10' }, delayMs: 500 },
+        { action: 'onkyo.volumeStep', payload: { delta: 1 }, delayMs: 300 },
+        { action: 'pc.stremioContinue', payload: {}, delayMs: 400 }
+      ]
+    }]
+  });
+  assert.equal(next.routines.length, 1);
+  assert.deepEqual(next.routines[0].steps.map((s) => s.action), ['onkyo.power', 'onkyo.input', 'onkyo.volumeStep', 'pc.stremioContinue']);
+  assert.equal(next.routines[0].steps[1].payload.code, '10');
+  assert.equal(next.routines[0].steps[2].payload.delta, 1);
+  assert.throws(() => applyConfigPatch(cfg, { routines: [{ steps: [{ action: 'pc.stremioBogus' }] }] }), /not allowed/);
+});
+
+test('Stremio: reads the sign-in key from WebView2 storage and picks the newest Continue Watching item', async (t) => {
+  const dir = tmp(t, 'stremio-');
+  const key = 'abcDEF1234567890_-+abcdefghijklmnopqrstu=';
+  fs.writeFileSync(path.join(dir, '000005.ldb'), `profile \u0000 "auth":{"key":"${key}"`, 'latin1');
+  assert.equal(readStremioAuthKey([dir]), key);
+  assert.equal(readStremioAuthKey([path.join(dir, 'missing')]), '');
+
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, status: 200, json: async () => ({ result: [
+      { _id: 'tt1', name: 'Older', type: 'movie', state: { timeOffset: 100, lastWatched: '2026-12-01T10:00:00Z', video_id: 'tt1' } },
+      { _id: 'tt2', name: 'Landman', type: 'series', state: { timeOffset: 500, lastWatched: '2026-12-25T02:38:02Z', video_id: 'tt2:2:9' } },
+      { _id: 'tt3', name: 'Done', type: 'movie', state: { timeOffset: 0, lastWatched: '2026-12-26T00:00:00Z', video_id: 'tt3' } },
+      { _id: 'tt4', name: 'Removed', type: 'series', removed: true, state: { timeOffset: 300, lastWatched: '2026-12-26T00:00:00Z', video_id: 'tt4:1:1' } },
+      { _id: 'tt5', name: 'Other', type: 'other', state: { timeOffset: 300, lastWatched: '2026-12-26T00:00:00Z', video_id: 'tt5' } }
+    ] }) };
+  };
+  const item = await firstContinueWatching({ authKey: 'test-key', fetchImpl });
+  assert.equal(item.id, 'tt2');
+  assert.equal(item.name, 'Landman');
+  assert.equal(item.link, 'stremio:///detail/series/tt2/tt2:2:9');
+  assert.equal(buildStremioLink({ type: 'movie', id: 'tt3', videoId: 'tt3' }), 'stremio:///detail/movie/tt3');
+  assert.equal(calls[0].url, 'https://api.strem.io/api/datastoreGet');
+  const body = JSON.parse(calls[0].options.body);
+  assert.equal(body.collection, 'libraryItem');
+  assert.equal(body.all, true);
+  assert.equal(body.authKey, 'test-key');
+
+  await assert.rejects(
+    () => firstContinueWatching({ authKey: 'k', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ result: [] }) }) }),
+    /Continue Watching/
+  );
+  await assert.rejects(() => firstContinueWatching({ authKey: 'k', fetchImpl: async () => ({ ok: false, status: 500 }) }), /HTTP 500/);
+  await assert.rejects(() => firstContinueWatching({ authKey: 'k', fetchImpl: async () => { throw new Error('offline'); } }), /Could not reach Stremio/);
+  await assert.rejects(() => firstContinueWatching({ storageDirs: [path.join(dir, 'none')], fetchImpl }), /not signed in/);
+});
+
+test('Stremio: resumeStremio sends the item title to the PC helper', async () => {
+  const pc = new PcController({ platform: 'win32' });
+  const writes = [];
+  pc.child = {
+    stdin: {
+      write(line) {
+        writes.push(line);
+        const [id] = line.split('\t');
+        setTimeout(() => {
+          const waiter = pc.pending.get(id);
+          if (!waiter) return;
+          clearTimeout(waiter.timer);
+          pc.pending.delete(id);
+          waiter.resolve('OK');
+        }, 0);
+      }
+    }
+  };
+  pc.state.ready = true;
+  assert.equal(await pc.resumeStremio('Landman'), 'OK');
+  assert.equal(writes[0].split('\t')[1].trim(), `stremio-resume ${Buffer.from('Landman', 'utf8').toString('base64')}`);
+  assert.equal(await pc.resumeStremio(), 'OK');
+  assert.equal(writes[1].split('\t')[1].trim(), 'stremio-resume');
+});
+
+test('auto-update: the desktop shell window does not block a bridge update', async (t) => {
+  const dir = tmp(t);
+  const cfg = loadConfig(dir);
+  cfg.ui.autoUpdate = true;
+  const updater = new EventEmitter();
+  updater.state = { available: true, canApply: true, applying: false, latest: '9.9.9' };
+  updater.snapshot = () => updater.state;
+  updater.start = () => {};
+  updater.stop = () => {};
+  let applied = 0;
+  updater.apply = async () => { applied += 1; updater.state = { ...updater.state, available: false, appliedVersion: '9.9.9' }; return { ok: true, requiresRestart: true, version: '9.9.9' }; };
+  const dev = () => ({ on() {}, off() {}, start() {}, stop() {}, configure() {}, snapshot: () => ({}) });
+  let restarted = 0;
+  const deck = new RoomDeck({
+    cfg, dataDir: dir, logger: null, updater, restart: () => { restarted += 1; }, autoApplyIdleMs: 5,
+    components: { pc: dev(), tv: dev(), onkyo: dev(), tokenStore: { get: () => '', set: () => {} } }
+  });
+  t.after(() => deck.stop());
+
+  const phoneWs = { readyState: 0, send() {}, close() {} };
+  const desktopWs = { readyState: 0, send() {}, close() {} };
+  deck.clients.set(phoneWs, { desktopLocal: false });
+  deck.clients.set(desktopWs, { desktopLocal: true });
+  deck._maybeAutoApply();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(applied, 0, 'a connected phone blocks the automatic update');
+
+  deck.clients.delete(phoneWs);
+  deck._maybeAutoApply();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(applied, 1, 'only the desktop window is connected: the bridge updates');
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.equal(restarted, 1, 'the desktop app gets the restart callback after an automatic update');
 });

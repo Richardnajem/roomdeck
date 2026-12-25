@@ -448,6 +448,9 @@ test('Android/desktop bridge access: CORS for the APK origin and loopback-only d
   });
   assert.equal(first.type, 'state');
   assert.equal(first.pc.ready, true);
+  const metas = [...app.deck.clients.values()];
+  assert.equal(metas.length, 1);
+  assert.equal(metas[0].desktopLocal, true, 'the loopback desktop socket is marked as the desktop shell');
   desktopWs.close();
 });
 

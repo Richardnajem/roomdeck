@@ -345,6 +345,12 @@ const SUGGESTED_ROUTINES = [
     { action: 'onkyo.volume', payload: { level: 35 }, delayMs: 300 },
     { action: 'tv.key', payload: { key: 'home' }, delayMs: 400 }
   ] },
+  { name: 'Stremio night', steps: [
+    { action: 'onkyo.power', payload: { on: true }, delayMs: 700 },
+    { action: 'onkyo.input', payload: { code: '10' }, delayMs: 500 },
+    { action: 'onkyo.volumeStep', payload: { delta: 1 }, delayMs: 300 },
+    { action: 'pc.stremioContinue', payload: {}, delayMs: 400 }
+  ] },
   { name: 'Gaming', steps: [
     { action: 'onkyo.power', payload: { on: true }, delayMs: 600 },
     { action: 'onkyo.input', payload: { code: '05' }, delayMs: 400 },
@@ -414,6 +420,7 @@ const ROUTINE_STEPS = [
   ['PC Monitor off', 'pc.power', { power: 'monitoroff' }],
   ['PC Sleep', 'pc.power', { power: 'sleep' }],
   ['PC Browser', 'pc.launch', { preset: 'browser' }],
+  ['PC Stremio: play Continue Watching', 'pc.stremioContinue', {}],
   ['TV Power', 'tv.key', { key: 'power' }],
   ['TV Home', 'tv.key', { key: 'home' }],
   ['TV Back', 'tv.key', { key: 'back' }],
@@ -422,6 +429,7 @@ const ROUTINE_STEPS = [
   ['Onkyo On', 'onkyo.power', { on: true }],
   ['Onkyo Standby', 'onkyo.power', { on: false }],
   ['Onkyo Mute', 'onkyo.mute', {}],
+  ['Onkyo Volume +1', 'onkyo.volumeStep', { delta: 1 }],
   ['Onkyo Volume +2', 'onkyo.volumeStep', { delta: 2 }],
   ['Onkyo Volume -2', 'onkyo.volumeStep', { delta: -2 }],
   ['Onkyo Input: TV/CD', 'onkyo.input', { code: '23' }],
@@ -2442,8 +2450,12 @@ function widgetOnkyoHtml() {
     </div>`;
 }
 
+let widgetsRenderPending = false;
+
 function renderWidgets() {
   if (widgetDrag) return;
+  // A held volume button sits inside a widget: do not rebuild the widget under the finger.
+  if (holdRepeat.timer || holdRepeat.interval) { widgetsRenderPending = true; return; }
   for (const tab of ['pc', 'tv', 'onkyo']) {
     const box = $(`widgets-${tab}`);
     if (!box) continue;
@@ -3070,6 +3082,14 @@ function stopHoldRepeat({ keepClickGuard = false } = {}) {
   }
 }
 
+/** Redraw widgets that changed while a volume button was held. */
+function flushWidgetsRender() {
+  if (!widgetsRenderPending) return;
+  if (holdRepeat.timer || holdRepeat.interval) return;
+  widgetsRenderPending = false;
+  renderWidgets();
+}
+
 function initVolumeHold() {
   document.addEventListener('pointerdown', (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -3088,7 +3108,7 @@ function initVolumeHold() {
       holdRepeat.interval = setInterval(run, 170);
     }, 420);
   }, { capture: true, passive: true });
-  const end = () => stopHoldRepeat({ keepClickGuard: true });
+  const end = () => { stopHoldRepeat({ keepClickGuard: true }); flushWidgetsRender(); };
   document.addEventListener('pointerup', end, { capture: true, passive: true });
   document.addEventListener('pointercancel', end, { capture: true, passive: true });
   document.addEventListener('lostpointercapture', end, { capture: true, passive: true });
@@ -3100,6 +3120,7 @@ function initVolumeHold() {
     event.stopPropagation();
     holdRepeat.el = null;
     holdRepeat.repeated = false;
+    flushWidgetsRender();
   }, true);
   // If the gesture ended without a click (scroll or cancel), clear the guard shortly after.
   document.addEventListener('pointerup', () => {
@@ -3110,6 +3131,7 @@ function initVolumeHold() {
         holdRepeat.el = null;
         holdRepeat.repeated = false;
       }
+      flushWidgetsRender();
     }, 350);
   }, { capture: true, passive: true });
 }
@@ -3497,7 +3519,7 @@ async function handleActionClick(target) {
       break;
     case 'routine-run': {
       haptic(8);
-      sendAction('routine.run', { routineId: target.dataset.id }, { timeout: 25000 }).then((res) => {
+      sendAction('routine.run', { routineId: target.dataset.id }, { timeout: 60000 }).then((res) => {
         if (!res) return;
         const errs = Array.isArray(res.errors) ? res.errors : [];
         if (errs.length) toast(`Routine ran ${res.ran}/${res.total}. ${errs[0]}`, true);

@@ -3,14 +3,15 @@ import { app, BrowserWindow, dialog, shell, session, ipcMain, Tray, Menu, native
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import QRCode from 'qrcode';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
 
 if (process.platform === 'win32') app.setAppUserModelId('com.richardnajem.roomdeck');
+// Software rendering keeps the background app small: no 100+ MB GPU process held after the window closes.
+app.disableHardwareAcceleration();
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -23,8 +24,10 @@ let info = null;
 let logger = null;
 let bridgeCfg = null;
 let quitting = false;
-// Launched by Windows at sign-in: start the bridge and stay in the tray.
+let shellTrusted = false;
+// Launched by Windows at sign-in: start the bridge and stay in the tray (no window).
 const HIDDEN_START = process.argv.includes('--hidden');
+let openWindowWhenReady = !HIDDEN_START;
 
 const dataDir = path.join(app.getPath('userData'), 'data');
 process.env.ROOMDECK_DATA_DIR = dataDir;
@@ -43,12 +46,26 @@ async function startBridge() {
   logger = new ActivityLog();
   const httpsPort = Number(process.env.ROOMDECK_HTTPS_PORT || 8443);
   const httpPort = Number(process.env.ROOMDECK_HTTP_PORT || 8080);
-  const updater = new Updater({ feedUrl: cfg.update.feedUrl, logger, autoApply: false });
+  const updater = new Updater({ feedUrl: cfg.update.feedUrl, logger, autoApply: cfg.ui.autoUpdate !== false });
+  // An automatic update restarts the whole app (bridge + window), not only the bridge process.
+  const restart = () => {
+    if (quitting) return;
+    logger?.log('info', 'bridge', 'Restarting RoomDeck for an update…');
+    quitting = true;
+    try { tray?.destroy(); } catch { /* ignore */ }
+    tray = null;
+    try { server?.close?.().catch(() => {}); } catch { /* ignore */ }
+    setTimeout(() => {
+      try { app.relaunch(); } catch { /* ignore */ }
+      app.exit(0);
+    }, 250);
+  };
   server = await createRoomDeckServer({
     cfg,
     dataDir,
     logger,
     updater,
+    restart,
     httpsPort,
     httpPort,
     host: '0.0.0.0',
@@ -62,14 +79,52 @@ async function startBridge() {
   info = await server.start();
 }
 
-/** Start the desktop app (and its bridge) when the user signs in to Windows. */
+const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const RUN_APPROVED_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run';
+const STARTUP_VALUE = 'RoomDeck';
+const LEGACY_STARTUP_VALUES = ['com.richardnajem.roomdeck'];
+
+function reg(args) {
+  try {
+    execFileSync('reg.exe', args, { windowsHide: true, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Command that Windows runs at sign-in. Uses the original file for the portable build. */
+function autoStartCommand() {
+  if (app.isPackaged) {
+    const exe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+    return `"${exe}" --hidden`;
+  }
+  return `"${process.execPath}" "${path.join(root, 'electron', 'main.mjs')}" --hidden`;
+}
+
+/**
+ * Keep one startup entry in HKCU Run, so Task Manager > Startup apps shows "RoomDeck"
+ * and can switch it off and on. Older entries are removed so two bridges never start.
+ */
 function applyAutoStart(cfg) {
   if (process.platform !== 'win32') return;
   const enabled = cfg?.ui?.startOnBoot !== false;
   try {
-    const args = app.isPackaged ? ['--hidden'] : [app.getAppPath(), '--hidden'];
-    app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath, args });
-  } catch { /* login item is optional */ }
+    for (const name of LEGACY_STARTUP_VALUES) {
+      reg(['delete', RUN_KEY, '/v', name, '/f']);
+      reg(['delete', RUN_APPROVED_KEY, '/v', name, '/f']);
+    }
+    // The old bridge-only Startup folder script would start a second bridge at sign-in.
+    const startupDir = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+    try { fs.unlinkSync(path.join(startupDir, 'RoomDeckBridge.vbs')); } catch { /* not there */ }
+    if (enabled) {
+      // Leave StartupApproved alone: a disable made in Task Manager must stay respected.
+      reg(['add', RUN_KEY, '/v', STARTUP_VALUE, '/t', 'REG_SZ', '/d', autoStartCommand(), '/f']);
+    } else {
+      reg(['delete', RUN_KEY, '/v', STARTUP_VALUE, '/f']);
+      reg(['delete', RUN_APPROVED_KEY, '/v', STARTUP_VALUE, '/f']);
+    }
+  } catch { /* startup entry is optional */ }
 }
 
 function trustLocalBridge() {
@@ -122,6 +177,7 @@ async function pairingInfo() {
   let qrConnect = '';
   let qrApk = '';
   try {
+    const { default: QRCode } = await import('qrcode');
     qrApp = await QRCode.toDataURL(appUrl, { margin: 1, width: 220 });
     qrSetup = await QRCode.toDataURL(setupUrl, { margin: 1, width: 220 });
     qrConnect = await QRCode.toDataURL(connectUrl, { margin: 1, width: 220 });
@@ -204,6 +260,11 @@ function registerShellIpc() {
 }
 
 function createWindow() {
+  // Touch the Chromium session only when a window exists: at sign-in the app stays main-process only.
+  if (!shellTrusted) {
+    trustLocalBridge();
+    shellTrusted = true;
+  }
   const iconPath = path.join(root, 'build', 'icon.ico');
   mainWindow = new BrowserWindow({
     width: 1480,
@@ -222,13 +283,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs')
     }
   });
-  if (!HIDDEN_START) mainWindow.once('ready-to-show', () => mainWindow?.show());
-  mainWindow.on('close', (event) => {
-    // Closing the window hides it to the tray. The bridge keeps running so the phone can still control the TV and receiver.
-    if (quitting) return;
-    event.preventDefault();
-    mainWindow?.hide();
-  });
+  // The window is only created when the user asks for it, so show it at once.
+  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  // Closing the window destroys it (freeing its renderer processes). The bridge stays in the tray.
   mainWindow.on('closed', () => { mainWindow = null; });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
@@ -258,8 +315,9 @@ app.on('certificate-error', (event, _webContents, url, _error, _certificate, cal
 });
 
 function showMainWindow() {
+  if (!info) return;
   if (!mainWindow) {
-    if (info) createWindow();
+    createWindow();
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -273,7 +331,7 @@ function createTray() {
     const iconPath = path.join(root, 'build', 'icon.ico');
     const icon = nativeImage.createFromPath(iconPath);
     tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
-    tray.setToolTip('RoomDeck — bridge running');
+    tray.setToolTip('RoomDeck — running in the background');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Open RoomDeck', click: () => showMainWindow() },
       { label: 'Bridge is running for your phone', enabled: false },
@@ -286,16 +344,16 @@ function createTray() {
 }
 
 app.on('second-instance', () => {
-  showMainWindow();
+  openWindowWhenReady = true;
+  if (info) showMainWindow();
 });
 
 app.whenReady().then(async () => {
   try {
     await startBridge();
-    trustLocalBridge();
     registerShellIpc();
     createTray();
-    createWindow();
+    if (openWindowWhenReady) createWindow();
   } catch (err) {
     const portInUse = err?.code === 'EADDRINUSE';
     dialog.showErrorBox(
