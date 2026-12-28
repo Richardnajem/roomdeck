@@ -94,6 +94,8 @@ test('config: every widget can be switched and ordered on every tab', (t) => {
   assert.equal(cfg.ui.widgetsByTab.onkyo.onkyo, true);
   assert.deepEqual(cfg.ui.widgetOrderByTab.onkyo, ['status', 'routines', 'media', 'onkyo']);
   assert.equal(cfg.ui.mediaSize, 'medium');
+  assert.deepEqual(cfg.ui.widgetSizes, { status: 100, routines: 100, media: 100, onkyo: 100 });
+  assert.deepEqual(cfg.ui.buttonLayout, { columns: null, height: null, gap: null });
   assert.equal(cfg.ui.pixelShift, true);
   assert.ok(Array.isArray(cfg.ui.mediaButtons) && cfg.ui.mediaButtons.length > 0);
 
@@ -112,6 +114,16 @@ test('config: every widget can be switched and ordered on every tab', (t) => {
   assert.deepEqual(next.ui.widgetOrderByTab.pc, ['media', 'status', 'routines', 'onkyo']);
   assert.equal(next.ui.mediaSize, 'large');
   assert.equal(next.ui.mediaButtons[0].action, 'pc.key');
+  const laidOut = applyConfigPatch(cfg, {
+    ui: {
+      widgetSizes: { media: 125, onkyo: 85 },
+      buttonLayout: { columns: 5, height: 60, gap: 6 }
+    }
+  });
+  assert.deepEqual(laidOut.ui.widgetSizes, { status: 100, routines: 100, media: 125, onkyo: 85 });
+  assert.deepEqual(laidOut.ui.buttonLayout, { columns: 5, height: 60, gap: 6 });
+  assert.throws(() => applyConfigPatch(cfg, { ui: { widgetSizes: { media: 200 } } }), /60 and 150/);
+  assert.throws(() => applyConfigPatch(cfg, { ui: { buttonLayout: { columns: 1 } } }), /between 2 and 6/);
   assert.throws(() => applyConfigPatch(cfg, { ui: { mediaButtons: [{ label: 'x', action: 'bad.action' }] } }), /not allowed/);
   const pub = publicConfig(next);
   assert.equal(pub.ui.widgetsByTab.tv.routines, false);

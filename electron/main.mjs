@@ -331,7 +331,7 @@ function createTray() {
     const iconPath = path.join(root, 'build', 'icon.ico');
     const icon = nativeImage.createFromPath(iconPath);
     tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
-    tray.setToolTip('RoomDeck — running in the background');
+    tray.setToolTip(`RoomDeck — bridge running on port ${info?.httpsPort || 8443}`);
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Open RoomDeck', click: () => showMainWindow() },
       { label: 'Bridge is running for your phone', enabled: false },

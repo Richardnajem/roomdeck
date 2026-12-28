@@ -30,6 +30,53 @@ export const WIDGET_TABS = {
 };
 
 export const MEDIA_SIZES = ['small', 'medium', 'large'];
+/** Per-widget size in percent. 100 is the normal size. */
+export const WIDGET_SIZE_MIN = 60;
+export const WIDGET_SIZE_MAX = 150;
+export const DEFAULT_WIDGET_SIZES = { status: 100, routines: 100, media: 100, onkyo: 100 };
+/** Media button grid overrides. null means use the chosen media size preset. */
+export const BUTTON_LAYOUT_LIMITS = { columns: [2, 6], height: [36, 84], gap: [4, 16] };
+export const DEFAULT_BUTTON_LAYOUT = { columns: null, height: null, gap: null };
+
+export function cleanWidgetSizes(value, base = DEFAULT_WIDGET_SIZES, strict = false) {
+  const src = value && typeof value === 'object' ? value : {};
+  const out = {};
+  for (const id of WIDGET_IDS) {
+    const baseVal = Number(base?.[id]);
+    const fallback = Number.isFinite(baseVal) && baseVal >= WIDGET_SIZE_MIN && baseVal <= WIDGET_SIZE_MAX ? Math.round(baseVal) : 100;
+    if (!(id in src)) { out[id] = fallback; continue; }
+    const n = Number(src[id]);
+    if (!Number.isFinite(n) || n < WIDGET_SIZE_MIN || n > WIDGET_SIZE_MAX) {
+      if (strict) throw new Error(`Widget size must be between ${WIDGET_SIZE_MIN} and ${WIDGET_SIZE_MAX} percent.`);
+      out[id] = fallback;
+      continue;
+    }
+    out[id] = Math.round(n);
+  }
+  return out;
+}
+
+export function cleanButtonLayout(value, base = DEFAULT_BUTTON_LAYOUT, strict = false) {
+  const src = value && typeof value === 'object' ? value : {};
+  const out = {};
+  for (const key of ['columns', 'height', 'gap']) {
+    const baseVal = base?.[key] == null || base?.[key] === '' ? null : Number(base[key]);
+    const fallback = Number.isFinite(baseVal) ? baseVal : null;
+    if (!(key in src)) { out[key] = fallback; continue; }
+    const raw = src[key];
+    if (raw === null || raw === '') { out[key] = null; continue; }
+    const n = Number(raw);
+    const [lo, hi] = BUTTON_LAYOUT_LIMITS[key];
+    if (!Number.isFinite(n) || n < lo || n > hi) {
+      if (strict) throw new Error(`Button ${key} must be between ${lo} and ${hi}.`);
+      out[key] = fallback;
+      continue;
+    }
+    out[key] = Math.round(n);
+  }
+  return out;
+}
+
 export const DEFAULT_MEDIA_BUTTONS = [
   { id: 'prev', label: '⏮', action: 'pc.media', payload: { media: 'previous' } },
   { id: 'playpause', label: '⏯', action: 'pc.media', payload: { media: 'playpause' } },
@@ -197,6 +244,8 @@ export function defaultConfig() {
       longPress: 'drag',
       pixelShift: true,
       mediaSize: 'medium',
+      widgetSizes: structuredClone(DEFAULT_WIDGET_SIZES),
+      buttonLayout: structuredClone(DEFAULT_BUTTON_LAYOUT),
       mediaButtons: structuredClone(DEFAULT_MEDIA_BUTTONS),
       checklistDone: false
     },
@@ -222,6 +271,8 @@ function mergeConfig(raw) {
   if (!DESIGNS.includes(uiMerged.design)) uiMerged.design = 'classic';
   if (!['drag', 'right'].includes(uiMerged.longPress)) uiMerged.longPress = 'drag';
   if (!MEDIA_SIZES.includes(uiMerged.mediaSize)) uiMerged.mediaSize = 'medium';
+  uiMerged.widgetSizes = cleanWidgetSizes(uiMerged.widgetSizes, base.ui.widgetSizes);
+  uiMerged.buttonLayout = cleanButtonLayout(uiMerged.buttonLayout, base.ui.buttonLayout);
   if (uiMerged.pixelShift === undefined) uiMerged.pixelShift = true;
   try { uiMerged.mediaButtons = cleanMediaButtons(uiMerged.mediaButtons); } catch { uiMerged.mediaButtons = structuredClone(DEFAULT_MEDIA_BUTTONS); }
   uiMerged.widgetOrder = cleanWidgetOrder(uiMerged.widgetOrder);
@@ -454,6 +505,8 @@ export function applyConfigPatch(cfg, patch) {
     if ('design' in ui) next.ui.design = pickEnum(ui.design, DESIGNS, 'Design');
     if ('longPress' in ui) next.ui.longPress = pickEnum(ui.longPress, ['drag', 'right'], 'Long press action');
     if ('mediaSize' in ui) next.ui.mediaSize = pickEnum(ui.mediaSize, MEDIA_SIZES, 'Media remote size');
+    if ('widgetSizes' in ui) next.ui.widgetSizes = cleanWidgetSizes(ui.widgetSizes, next.ui.widgetSizes, true);
+    if ('buttonLayout' in ui) next.ui.buttonLayout = cleanButtonLayout(ui.buttonLayout, next.ui.buttonLayout, true);
     if ('mediaButtons' in ui) next.ui.mediaButtons = cleanMediaButtons(ui.mediaButtons);
     if ('widgetOrder' in ui) next.ui.widgetOrder = cleanWidgetOrder(ui.widgetOrder);
     if ('widgetOrderByTab' in ui) next.ui.widgetOrderByTab = cleanWidgetOrderByTab(ui.widgetOrderByTab);

@@ -65,7 +65,10 @@ function blankState() {
           tv: ['status', 'routines', 'media', 'onkyo'],
           onkyo: ['status', 'routines', 'media', 'onkyo']
         },
-        longPress: 'drag', pixelShift: true, mediaSize: 'medium', mediaButtons: null, checklistDone: false
+        longPress: 'drag', pixelShift: true, mediaSize: 'medium',
+        widgetSizes: { status: 100, routines: 100, media: 100, onkyo: 100 },
+        buttonLayout: { columns: null, height: null, gap: null },
+        mediaButtons: null, checklistDone: false
       },
       update: { feedUrl: '' },
       routines: [],
@@ -126,10 +129,13 @@ async function probeBridge(base, timeoutMs = 2500, attempts = 2) {
   return false;
 }
 
+let discovering = false;
+
 /** Ask the APK's native helper to find the PC bridge on the local network. */
 async function discoverBridge() {
   const plugin = bridgePlugin();
-  if (!plugin) return '';
+  if (!plugin || discovering) return '';
+  discovering = true;
   try {
     const result = await plugin.discover();
     const raw = [];
@@ -146,6 +152,7 @@ async function discoverBridge() {
     }
     return '';
   } catch { return ''; }
+  finally { discovering = false; }
 }
 
 function mergeUiConfig(baseUi, rawUi) {
@@ -153,6 +160,8 @@ function mergeUiConfig(baseUi, rawUi) {
   const allowed = { pc: ['status', 'routines', 'media', 'onkyo'], tv: ['status', 'routines', 'media', 'onkyo'], onkyo: ['status', 'routines', 'media', 'onkyo'] };
   const merged = { ...baseUi, ...ui };
   merged.widgets = { ...baseUi.widgets, ...(ui.widgets && typeof ui.widgets === 'object' ? ui.widgets : {}) };
+  merged.widgetSizes = { ...baseUi.widgetSizes, ...(ui.widgetSizes && typeof ui.widgetSizes === 'object' ? ui.widgetSizes : {}) };
+  merged.buttonLayout = { ...baseUi.buttonLayout, ...(ui.buttonLayout && typeof ui.buttonLayout === 'object' ? ui.buttonLayout : {}) };
   const hasByTab = Boolean(ui.widgetsByTab && typeof ui.widgetsByTab === 'object');
   merged.widgetsByTab = {};
   merged.widgetOrderByTab = {};
@@ -499,17 +508,6 @@ function setNotice(id, html, isError = false) {
 const SETTINGS_BTN = '<button class="notice-btn" type="button" data-action="open-sheet" data-sheet="settings">Open Settings</button>';
 
 let connStatus = 'connecting';
-let lastPcTextFocus = null;
-
-/** Open the keyboard sheet by itself when a text box on the PC gets focus. */
-function maybeOpenKeyboard() {
-  const focused = Boolean(state.pc?.textFocus);
-  const was = lastPcTextFocus;
-  lastPcTextFocus = focused;
-  if (was !== true && focused && openSheetName !== 'keyboard' && !$('app')?.classList.contains('hidden')) {
-    openSheet('keyboard');
-  }
-}
 
 function setConn(status) {
   connStatus = status;
@@ -667,7 +665,9 @@ function connectWS() {
       }
       if (!token) return;
     }
-    if (NATIVE_APP && retries >= 1) {
+    if (NATIVE_APP) {
+      // The PC may have moved to a new port (for example another app took 8443).
+      // Look for the bridge on Wi-Fi at once, and keep looking while offline.
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       const found = await discoverBridge();
       if (found && found !== bridgeBase) {
@@ -677,6 +677,7 @@ function connectWS() {
         connectWS();
         return;
       }
+      startOfflineSearch();
     }
     if (state.config?.ui?.autoReconnect === false && !DESKTOP_APP) return;
     retries += 1;
@@ -702,7 +703,6 @@ function handleMessage(msg) {
     };
     saveStateSoon();
     render();
-    maybeOpenKeyboard();
     return;
   }
   if (msg.type === 'result') {
@@ -848,7 +848,6 @@ function showBridge(message = '') {
   if ($('bridgeUrl')) {
     const usable = bridgeBase && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(bridgeBase);
     $('bridgeUrl').value = usable ? bridgeBase : '';
-    setTimeout(() => $('bridgeUrl')?.focus(), 80);
   }
 }
 
@@ -1139,10 +1138,13 @@ function startOfflineSearch() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     const found = await discoverBridge();
     if (found) {
+      const changed = found !== bridgeBase;
       bridgeBase = found;
       try { localStorage.setItem(BRIDGE_KEY, found); } catch { /* ignore */ }
       if (offlineSearchTimer) { clearInterval(offlineSearchTimer); offlineSearchTimer = null; }
-      await bootAfterBridge();
+      if (changed) retries = 0;
+      if (token) connectWS();
+      else await bootAfterBridge();
     }
   }, 7000);
 }
@@ -1159,7 +1161,20 @@ async function bootAfterBridge() {
       }
       return false;
     };
-    if (bridgeBase && token) { connectWS(); return; }
+    if (bridgeBase && token) {
+      // Probe first: if the PC moved (for example a new port), find it at once instead of
+      // showing Offline until the retry loop runs.
+      if (await probeBridge(bridgeBase, 1800, 1)) { connectWS(); return; }
+      const found = await discoverBridge();
+      if (found && found !== bridgeBase) {
+        setBridgeBase(found);
+        connectWS();
+        return;
+      }
+      connectWS();
+      startOfflineSearch();
+      return;
+    }
     if (await connectSaved()) return;
     discoverBridge().then(async (found) => {
       if (found) {
@@ -1211,7 +1226,6 @@ function showPair(message = '') {
     err.textContent = '';
     err.classList.add('hidden');
   }
-  setTimeout(() => $('pairCode')?.focus(), 80);
 }
 
 function showApp() {
@@ -1551,6 +1565,9 @@ function openSheet(name, options = {}) {
           </button>`).join('')}
       </div>
       <p class="sheet-note">The design changes the Remote Mouse, TV Remote and Onkyo Remote tabs together.</p>
+      <div class="section-label">Widget size <span class="section-hint">60–150% · each widget on every tab</span></div>
+      ${widgetSizeControlsHtml()}
+      ${layoutControlsHtml()}
       <div class="section-label">Widgets on each tab</div>
       <div class="tab-pick-row">
         ${['pc', 'tv', 'onkyo'].map((t) => `<button class="tab-pick${t === sheetTab ? ' is-active' : ''}" type="button" data-action="widgets-tab" data-tab="${t}">${TAB_NAMES[t]}</button>`).join('')}
@@ -1564,7 +1581,7 @@ function openSheet(name, options = {}) {
             <button class="icon-btn tiny" type="button" data-action="widget-move" data-id="${id}" data-dir="down" aria-label="Move down"${i === order.length - 1 ? ' disabled' : ''}>↓</button>
           </span>
         </div>`).join('')}
-      <p class="sheet-note">Hold the ⋮⋮ handle or the widget header and drag it up or down with your finger. Each tab remembers its own order. The big media remote only shows on the Remote Mouse tab; the Onkyo remote only shows on the Onkyo tab.</p>
+      <p class="sheet-note">Hold the ⋮⋮ handle or the widget header and drag it up or down with your finger. Each tab remembers its own order. Every widget can be shown on every tab.</p>
       <div class="btn-row">
         <button class="btn" type="button" data-action="open-sheet" data-sheet="routines"><svg class="icon tiny-icon"><use href="#i-star"/></svg>Routines & schedules</button>
       </div>
@@ -1614,9 +1631,7 @@ function openSheet(name, options = {}) {
       box.addEventListener('change', () => updateWidgets(widgetsSheetTab, { [box.dataset.widget]: box.checked }));
     });
   }
-  if (name === 'keyboard') {
-    setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 120);
-  }
+  if (name === 'widgets' || name === 'media-config') bindLayoutControls(body);
   haptic(4);
   void options;
 }
@@ -2283,9 +2298,43 @@ function render() {
 
 const GRIP = '<span class="widget-grip" aria-label="Drag to move">⋮⋮</span>';
 
+const MEDIA_SIZE_LAYOUT = {
+  small: { columns: 5, height: 38, gap: 6 },
+  medium: { columns: 4, height: 54, gap: 8 },
+  large: { columns: 3, height: 72, gap: 10 }
+};
+const WIDGET_LABELS = { status: 'Status strip', routines: 'Routines strip', media: 'Media remote', onkyo: 'Onkyo remote' };
+const WIDGET_SCALE_MIN = 60;
+const WIDGET_SCALE_MAX = 150;
+const BUTTON_LAYOUT_LIMITS = { columns: [2, 6], height: [36, 84], gap: [4, 16] };
+
+function widgetSize(id) {
+  const raw = Number(state.config?.ui?.widgetSizes?.[id]);
+  if (!Number.isFinite(raw)) return 100;
+  return Math.min(WIDGET_SCALE_MAX, Math.max(WIDGET_SCALE_MIN, Math.round(raw)));
+}
+
+function mediaLayout() {
+  const ui = state.config?.ui || {};
+  const preset = MEDIA_SIZE_LAYOUT[ui.mediaSize] || MEDIA_SIZE_LAYOUT.medium;
+  const custom = ui.buttonLayout || {};
+  const pick = (key) => {
+    const n = Number(custom[key]);
+    if (custom[key] == null || custom[key] === '' || !Number.isFinite(n)) return preset[key];
+    const [lo, hi] = BUTTON_LAYOUT_LIMITS[key];
+    return Math.min(hi, Math.max(lo, Math.round(n)));
+  };
+  return { columns: pick('columns'), height: pick('height'), gap: pick('gap') };
+}
+
+function widgetStyleAttr(id, extra = '') {
+  const scale = widgetSize(id) / 100;
+  return ` style="--w-scale:${scale}${extra}"`;
+}
+
 function widgetStatusHtml() {
   return `
-    <div class="widget status-widget" data-widget-id="status">
+    <div class="widget status-widget" data-widget-id="status"${widgetStyleAttr('status')}>
       ${GRIP}
       <button class="status-item" type="button" data-action="tab" data-tab="pc"><i class="dot ${state.pc?.ready ? 'on' : state.pc?.available === false ? 'off' : state.pc?.lastError ? 'off' : 'wait'}"></i><span>PC</span></button>
       <button class="status-item" type="button" data-action="tab" data-tab="tv"><i class="dot ${state.tv?.connected ? 'on' : state.tv?.configured ? 'wait' : 'idle'}"></i><span>TV</span></button>
@@ -2296,7 +2345,7 @@ function widgetStatusHtml() {
 function widgetRoutinesHtml() {
   const routines = state.config?.routines || [];
   return `
-    <div class="widget routines-widget" data-widget-id="routines">
+    <div class="widget routines-widget" data-widget-id="routines"${widgetStyleAttr('routines')}>
       <div class="widget-head">
         ${GRIP}
         <span class="widget-title"><svg class="icon tiny-icon"><use href="#i-star"/></svg>Routines</span>
@@ -2329,8 +2378,10 @@ function widgetMediaHtml() {
   const ui = state.config?.ui || {};
   const size = ['small', 'medium', 'large'].includes(ui.mediaSize) ? ui.mediaSize : 'medium';
   const buttons = mediaButtonsConfig();
+  const layout = mediaLayout();
+  const mediaVars = `;--media-cols:${layout.columns};--media-btn-h:${layout.height}px;--media-gap:${layout.gap}px`;
   return `
-    <div class="widget media-remote media-size-${size}" data-widget-id="media">
+    <div class="widget media-remote media-size-${size}" data-widget-id="media"${widgetStyleAttr('media', mediaVars)}>
       <div class="widget-head">
         ${GRIP}
         <span class="widget-title"><svg class="icon tiny-icon"><use href="#i-play"/></svg>Media remote</span>
@@ -2351,6 +2402,80 @@ function widgetMediaHtml() {
     </div>`;
 }
 
+function layoutControlsHtml() {
+  const layout = mediaLayout();
+  const custom = state.config?.ui?.buttonLayout || {};
+  const isCustom = ['columns', 'height', 'gap'].some((k) => custom[k] != null && custom[k] !== '');
+  return `
+    <div class="section-label">Button layout <span class="section-hint">${isCustom ? 'custom' : 'follows size preset'}</span></div>
+    <div class="range-row">
+      <label for="layoutColumns">Columns</label>
+      <input id="layoutColumns" type="range" min="2" max="6" step="1" value="${layout.columns}" data-layout="columns">
+      <output data-layout-out="columns">${layout.columns}</output>
+    </div>
+    <div class="range-row">
+      <label for="layoutHeight">Button height</label>
+      <input id="layoutHeight" type="range" min="36" max="84" step="2" value="${layout.height}" data-layout="height">
+      <output data-layout-out="height">${layout.height}px</output>
+    </div>
+    <div class="range-row">
+      <label for="layoutGap">Button gap</label>
+      <input id="layoutGap" type="range" min="4" max="16" step="1" value="${layout.gap}" data-layout="gap">
+      <output data-layout-out="gap">${layout.gap}px</output>
+    </div>
+    <div class="btn-row">
+      <button class="btn ghost small" type="button" data-action="layout-reset">Use size preset</button>
+    </div>`;
+}
+
+function widgetSizeControlsHtml() {
+  return `
+    ${WIDGET_IDS.map((id) => `
+      <div class="range-row">
+        <label for="wsize-${id}">${WIDGET_LABELS[id]}</label>
+        <input id="wsize-${id}" type="range" min="${WIDGET_SCALE_MIN}" max="${WIDGET_SCALE_MAX}" step="5" value="${widgetSize(id)}" data-widget-size="${id}">
+        <output data-size-out="${id}">${widgetSize(id)}%</output>
+      </div>`).join('')}
+    <div class="btn-row">
+      <button class="btn ghost small" type="button" data-action="widget-sizes-reset">Reset sizes to 100%</button>
+    </div>`;
+}
+
+function bindLayoutControls(body) {
+  if (!body) return;
+  for (const input of body.querySelectorAll('input[data-widget-size]')) {
+    const id = input.dataset.widgetSize;
+    const out = body.querySelector(`[data-size-out="${id}"]`);
+    const apply = (save) => {
+      const value = Math.min(WIDGET_SCALE_MAX, Math.max(WIDGET_SCALE_MIN, Math.round(Number(input.value) || 100)));
+      if (out) out.textContent = `${value}%`;
+      const widgetSizes = { ...(state.config?.ui?.widgetSizes || {}), [id]: value };
+      const patch = { ui: { widgetSizes } };
+      applyLocalConfigPatch(patch);
+      renderWidgets();
+      if (save) sendAction('config.save', { patch }, { quiet: true }).catch(() => {});
+    };
+    input.addEventListener('input', () => apply(false));
+    input.addEventListener('change', () => apply(true));
+  }
+  for (const input of body.querySelectorAll('input[data-layout]')) {
+    const field = input.dataset.layout;
+    const out = body.querySelector(`[data-layout-out="${field}"]`);
+    const apply = (save) => {
+      const value = Math.round(Number(input.value));
+      if (!Number.isFinite(value)) return;
+      if (out) out.textContent = field === 'columns' ? String(value) : `${value}px`;
+      const buttonLayout = { ...(state.config?.ui?.buttonLayout || {}), [field]: value };
+      const patch = { ui: { buttonLayout } };
+      applyLocalConfigPatch(patch);
+      renderWidgets();
+      if (save) sendAction('config.save', { patch }, { quiet: true }).catch(() => {});
+    };
+    input.addEventListener('input', () => apply(false));
+    input.addEventListener('change', () => apply(true));
+  }
+}
+
 function mediaConfigTemplate() {
   const ui = state.config?.ui || {};
   const size = ['small', 'medium', 'large'].includes(ui.mediaSize) ? ui.mediaSize : 'medium';
@@ -2361,6 +2486,7 @@ function mediaConfigTemplate() {
     <div class="tab-pick-row">
       ${[['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']].map(([id, label]) => `<button class="tab-pick${size === id ? ' is-active' : ''}" type="button" data-action="media-cfg-size" data-size="${id}">${label}</button>`).join('')}
     </div>
+    ${layoutControlsHtml()}
     <div class="section-label">Buttons <span class="section-hint">tap a row to change it</span></div>
     <div id="mediaBtnList">
       ${buttons.length ? buttons.map((b, i) => `
@@ -2413,7 +2539,7 @@ function widgetOnkyoHtml() {
   const vol = Number.isFinite(on.volume) ? String(Math.round(on.volume)) : '--';
   const inputLabel = on.input ? (inputs.find((i) => i.code === on.input)?.label || 'Input') : 'No input';
   return `
-    <div class="widget onkyo-widget" data-widget-id="onkyo">
+    <div class="widget onkyo-widget" data-widget-id="onkyo"${widgetStyleAttr('onkyo')}>
       <div class="widget-head">
         ${GRIP}
         <span class="widget-title"><svg class="icon tiny-icon"><use href="#i-audio"/></svg>Onkyo remote</span>
@@ -2776,7 +2902,6 @@ async function sendKbText() {
   if (!text) {
     // Empty box + Enter: press Enter on the PC.
     sendAction('pc.key', { keys: 'enter' }).catch(() => {});
-    input.focus({ preventScroll: true });
     return;
   }
   try {
@@ -2784,7 +2909,6 @@ async function sendKbText() {
     // Typing sends the text and then Enter, so there is no separate Send step.
     sendAction('pc.key', { keys: 'enter' }, { quiet: true }).catch(() => {});
     input.value = '';
-    input.focus({ preventScroll: true });
     haptic(7);
   } catch { /* toast handled */ }
 }
@@ -2852,11 +2976,10 @@ async function sendTvText() {
   const input = $('tvText');
   if (!input || input.disabled) return;
   const text = input.value;
-  if (!text) { input.focus(); return; }
+  if (!text) return;
   try {
     await sendAction('tv.text', { text });
     input.value = '';
-    input.focus({ preventScroll: true });
     toast('Text sent to the TV.');
   } catch { /* toast handled */ }
 }
@@ -3256,16 +3379,13 @@ async function handleActionClick(target) {
     case 'pc-drag': await toggleDrag(); break;
     case 'kb-mod':
       toggleMod(target.dataset.mod);
-      setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 0);
       break;
     case 'kb-key':
       await sendKbKey(target.dataset.key);
-      setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 0);
       break;
     case 'kb-combo':
       haptic(6);
       sendAction('pc.key', { keys: target.dataset.combo }).catch(() => {});
-      setTimeout(() => $('kbText')?.focus({ preventScroll: true }), 0);
       break;
     case 'kb-send': await sendKbText(); break;
     case 'media-send': {
@@ -3279,6 +3399,19 @@ async function handleActionClick(target) {
       haptic(5);
       sendAction('config.save', { patch: { ui: { mediaSize: target.dataset.size || 'medium' } } }).then(() => {
         if (openSheetName === 'media-config') openSheet('media-config');
+      }).catch(() => {});
+      break;
+    case 'layout-reset':
+      haptic(5);
+      sendAction('config.save', { patch: { ui: { buttonLayout: { columns: null, height: null, gap: null } } } }).then(() => {
+        if (openSheetName === 'media-config') openSheet('media-config');
+        else if (openSheetName === 'widgets') openSheet('widgets', { tab: widgetsSheetTab });
+      }).catch(() => {});
+      break;
+    case 'widget-sizes-reset':
+      haptic(5);
+      sendAction('config.save', { patch: { ui: { widgetSizes: { status: 100, routines: 100, media: 100, onkyo: 100 } } } }).then(() => {
+        if (openSheetName === 'widgets') openSheet('widgets', { tab: widgetsSheetTab });
       }).catch(() => {});
       break;
     case 'media-cfg-remove': {
@@ -3449,7 +3582,7 @@ async function handleActionClick(target) {
       break;
     case 'onkyo-raw-fill': {
       const input = $('rawCommand');
-      if (input) { input.value = target.dataset.cmd || ''; input.focus(); }
+      if (input) input.value = target.dataset.cmd || '';
       break;
     }
     case 'onkyo-raw-send': await sendRawCommand(); break;
@@ -3530,7 +3663,6 @@ async function handleActionClick(target) {
     case 'routine-new':
       routineDraft = { id: '', name: '', steps: [], schedule: { enabled: false, time: '07:00', days: [0, 1, 2, 3, 4, 5, 6] } };
       rerenderRoutinesSheet();
-      setTimeout(() => $('routineName')?.focus({ preventScroll: true }), 60);
       break;
     case 'routine-suggest': {
       const preset = SUGGESTED_ROUTINES[Number(target.dataset.index)];
