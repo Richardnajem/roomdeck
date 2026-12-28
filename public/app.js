@@ -617,6 +617,7 @@ function connectWS() {
   socket.onopen = () => {
     if (ws !== socket) return;
     retries = 0;
+    originForeign = false;
     if (offlineSearchTimer) { clearInterval(offlineSearchTimer); offlineSearchTimer = null; }
     setConn('online');
     if (offlineQueue.length) {
@@ -664,6 +665,10 @@ function connectWS() {
         return;
       }
       if (!token) return;
+      if (originForeign) {
+        const offText = document.querySelector('#offlineBanner span');
+        if (offText) offText.textContent = 'Another app is using this address, not RoomDeck. Open RoomDeck on the PC and use the new address from Phone setup.';
+      }
     }
     if (NATIVE_APP) {
       // The PC may have moved to a new port (for example another app took 8443).
@@ -814,11 +819,18 @@ function storeToken(value) {
   localStorage.setItem(TOKEN_KEY, value);
 }
 
+let originForeign = false;
+
 async function sessionStatus() {
+  originForeign = false;
   try {
     const res = await fetch(apiUrl('/api/session'), { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
     if (res.status === 401) return 'invalid';
-    return res.ok ? 'valid' : 'unknown';
+    if (res.ok) return 'valid';
+    // A 404 or a non-JSON answer means another web app holds this address, not RoomDeck.
+    const type = res.headers.get('content-type') || '';
+    if (res.status === 404 || res.status === 502 || res.status === 503 || !type.includes('json')) originForeign = true;
+    return 'unknown';
   } catch {
     return 'unknown';
   }
@@ -2285,7 +2297,11 @@ function render() {
   renderWidgets();
   renderChecklist();
   const offText = document.querySelector('#offlineBanner span');
-  if (offText) offText.textContent = NATIVE_APP && !bridgeBase ? 'PC not found yet. Searching on Wi-Fi…' : 'Bridge offline. Reconnecting…';
+  if (offText) {
+    offText.textContent = originForeign
+      ? 'Another app is using this address, not RoomDeck. Open RoomDeck on the PC and use the new address from Phone setup.'
+      : NATIVE_APP && !bridgeBase ? 'PC not found yet. Searching on Wi-Fi…' : 'Bridge offline. Reconnecting…';
+  }
   renderBanners();
   renderDiscovery();
   if (openSheetName === 'onkyo-more') { /* leave the input alone */ }

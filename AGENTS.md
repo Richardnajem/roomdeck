@@ -15,7 +15,7 @@ npm run new-code       new pairing code, clears the paired phone
 npm test               node --test tests/*.test.js
 ```
 
-Default ports: HTTPS PWA `8443`, HTTP certificate setup page `8080`. If either default is busy and the matching `ROOMDECK_*_PORT` env var is not set, `createRoomDeckServer` (`autoPorts: true`) uses the next free port and logs it; the bridge window and setup page print the actual ports. Config, certificates and token hash are in `data/config.json` (git-ignored, created on first run). Read the bridge window for the pairing code and LAN URLs. Do not commit `data/`, `tmp/` or `node_modules/`.
+Default ports: HTTPS PWA `8443`, HTTP certificate setup page `8080`. If either default is busy and the matching `ROOMDECK_*_PORT` env var is not set, `createRoomDeckServer` (`autoPorts: true`) uses the next free port and logs it; the bridge window and setup page print the actual ports. While on a fallback port, `startReclaimPreferredPorts` checks the default port(s) every `portRetryMs` (30 s) and binds an extra HTTPS/HTTP listener with the same request and WebSocket handlers as soon as the other app releases the port, so phones with the old address saved (the installed PWA) reconnect without a restart or re-pairing. The phone app also flags a 404/non-JSON `/api/session` answer as "another app is using this address" instead of a plain offline message. Config, certificates and token hash are in `data/config.json` (git-ignored, created on first run). Read the bridge window for the pairing code and LAN URLs. Do not commit `data/`, `tmp/` or `node_modules/`.
 
 ## Where to edit
 

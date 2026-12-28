@@ -174,7 +174,8 @@ export async function createRoomDeckServer({
   cfg, dataDir = DEFAULT_DATA_DIR, logger = null, components = {}, updater = null,
   restart = null, httpsPort = 8443, httpPort = 8080, host = '0.0.0.0', certDir = null,
   discoveryFn = undefined, autoApplyIdleMs = 4000, enablePortScan = undefined, desktopLocal = false,
-  autoPorts = false, udpPort = Number(process.env.ROOMDECK_UDP_PORT || 45678)
+  autoPorts = false, udpPort = Number(process.env.ROOMDECK_UDP_PORT || 45678),
+  portRetryMs = 30000
 } = {}) {
   if (!cfg) throw new Error('createRoomDeckServer needs a config object.');
   if (!logger) logger = new ActivityLog({ echo: false });
@@ -190,7 +191,7 @@ export async function createRoomDeckServer({
   const isLoopback = (address) => address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
   let sessions = new Map(); // ws -> ip
 
-  const httpsServer = https.createServer({ cert: certs.serverCertPem, key: certs.serverKeyPem }, async (req, res) => {
+  async function handleHttpsRequest(req, res) {
     try {
       const url = new URL(req.url, 'https://roomdeck.local');
       const pathname = url.pathname;
@@ -272,9 +273,10 @@ export async function createRoomDeckServer({
       if (!res.headersSent) sendJson(res, 500, { ok: false, error: 'Bridge error.' });
       else res.end();
     }
-  });
+  }
+  const httpsServer = https.createServer({ cert: certs.serverCertPem, key: certs.serverKeyPem }, handleHttpsRequest);
 
-  httpsServer.on('upgrade', (req, socket, head) => {
+  function handleUpgrade(req, socket, head) {
     let url;
     try {
       url = new URL(req.url, 'https://roomdeck.local');
@@ -299,10 +301,11 @@ export async function createRoomDeckServer({
       ws.on('close', () => sessions.delete(ws));
       deck.addClient(ws, { ip, desktopLocal: localDesktop });
     });
-  });
+  }
+  httpsServer.on('upgrade', handleUpgrade);
 
   let publicUrl = `https://${firstLanIp()}:${httpsPort === 0 ? 'PORT' : httpsPort}`;
-  const httpServer = http.createServer((req, res) => {
+  function handleHttpRequest(req, res) {
     try {
       const url = new URL(req.url, 'http://roomdeck.local');
       if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -332,7 +335,8 @@ export async function createRoomDeckServer({
       res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Setup page error');
     }
-  });
+  }
+  const httpServer = http.createServer(handleHttpRequest);
 
   httpServer.on('clientError', (err, socket) => {
     try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch { /* ignore */ }
@@ -421,6 +425,48 @@ export async function createRoomDeckServer({
     });
   }
 
+  // When another app held 8443/8080 at start, RoomDeck moved to the next free port.
+  // Keep checking the default ports and serve there too once they are free again, so
+  // phones with the old address saved (the installed PWA) work without re-pairing.
+  const extraServers = [];
+  let reclaimTimer = null;
+  function stopReclaim() {
+    if (reclaimTimer) { clearInterval(reclaimTimer); reclaimTimer = null; }
+  }
+  function makeExtraHttpsServer() {
+    const server = https.createServer({ cert: certs.serverCertPem, key: certs.serverKeyPem }, handleHttpsRequest);
+    server.on('upgrade', handleUpgrade);
+    return server;
+  }
+  function bindExtra(makeServer, port) {
+    return new Promise((resolve) => {
+      const server = makeServer();
+      server.once('error', () => { try { server.close(); } catch { /* ignore */ } resolve(false); });
+      server.once('listening', () => { extraServers.push(server); resolve(true); });
+      server.listen(port, host);
+    });
+  }
+  function startReclaimPreferredPorts(pendingHttps, pendingHttp) {
+    const state = { https: pendingHttps, http: pendingHttp };
+    const check = async () => {
+      if (state.https && await portAvailable(state.https, host)) {
+        if (await bindExtra(makeExtraHttpsServer, state.https)) {
+          logger.log('ok', 'bridge', `Port ${state.https} is free again. The phone app now also works on its old address.`);
+          state.https = null;
+        }
+      }
+      if (state.http && await portAvailable(state.http, host)) {
+        if (await bindExtra(() => http.createServer(handleHttpRequest), state.http)) {
+          logger.log('ok', 'bridge', `Port ${state.http} is free again. The setup page now also works on its old address.`);
+          state.http = null;
+        }
+      }
+      if (!state.https && !state.http) stopReclaim();
+    };
+    reclaimTimer = setInterval(() => { check().catch(() => {}); }, Math.max(50, portRetryMs));
+    if (reclaimTimer.unref) reclaimTimer.unref();
+  }
+
   return {
     deck, httpsServer, httpServer, wss, logger, certs,
     get httpsPort() { return httpsServer.address()?.port ?? null; },
@@ -430,11 +476,14 @@ export async function createRoomDeckServer({
       let wantedHttps = httpsPort;
       let wantedHttp = httpPort;
       let usedFallback = false;
+      let fellBackHttps = false;
+      let fellBackHttp = false;
       if (autoPorts) {
         if (wantedHttps !== 0 && !(await portAvailable(wantedHttps, host))) {
           const found = await freePortNear(wantedHttps + 1, host);
           if (found == null) throw Object.assign(new Error(`Port ${wantedHttps} is already in use.`), { code: 'EADDRINUSE', port: wantedHttps });
           usedFallback = true;
+          fellBackHttps = true;
           logger.log('warn', 'bridge', `Port ${wantedHttps} is in use by another app. Using ${found} for the phone app instead.`);
           wantedHttps = found;
         }
@@ -442,6 +491,7 @@ export async function createRoomDeckServer({
           const found = await freePortNear(wantedHttp + 1, host);
           if (found == null) throw Object.assign(new Error(`Port ${wantedHttp} is already in use.`), { code: 'EADDRINUSE', port: wantedHttp });
           usedFallback = true;
+          fellBackHttp = true;
           logger.log('warn', 'bridge', `Port ${wantedHttp} is in use by another app. Using ${found} for the setup page instead.`);
           wantedHttp = found;
         }
@@ -457,6 +507,9 @@ export async function createRoomDeckServer({
       if (httpsPort === 0 || usedFallback) publicUrl = `https://${firstLanIp()}:${h.port}`;
       const udp = await startUdpAdvert();
       deck.start();
+      if (autoPorts && (fellBackHttps || fellBackHttp)) {
+        startReclaimPreferredPorts(fellBackHttps ? httpsPort : null, fellBackHttp ? httpPort : null);
+      }
       return { httpsPort: h.port, httpPort: s.port, udpPort: udp, publicUrl, caCertPath: certs.caCertPath, caFingerprint: certs.caFingerprint };
     },
     async close() {
@@ -466,12 +519,14 @@ export async function createRoomDeckServer({
         udpSocket = null;
         try { socket.close(); } catch { /* ignore */ }
       }
+      stopReclaim();
       for (const ws of wss.clients) {
         try { ws.close(1001, 'Server closing'); } catch { /* ignore */ }
       }
       await Promise.all([
         new Promise((resolve) => httpServer.close(() => resolve())),
         new Promise((resolve) => httpsServer.close(() => resolve())),
+        ...extraServers.map((server) => new Promise((resolve) => server.close(() => resolve()))),
         new Promise((resolve) => wss.close(() => resolve()))
       ]);
     }

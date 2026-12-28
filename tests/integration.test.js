@@ -507,3 +507,36 @@ test('Tizen adapter: ws mock, token save/reuse, text and app launch messages', a
   await waitFor(() => secondState.connected === true, 3000, 'second Tizen connect');
   assert.equal(seenTokens[1], 'token-abc-123');
 });
+
+test('bridge reclaims its default port when the other app releases it', async (t) => {
+  const dir = tmp(t);
+  const cfg = loadConfig(dir);
+  // Another app holds the default phone port (like LogicalDOC held 8443).
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const busyPort = blocker.address().port;
+  const app = await createRoomDeckServer({
+    cfg, dataDir: dir, logger: new ActivityLog({ echo: false }), httpsPort: busyPort, httpPort: 0, host: '127.0.0.1',
+    udpPort: 0, autoPorts: true, portRetryMs: 80, autoApplyIdleMs: 999999
+  });
+  const info = await app.start();
+  t.after(async () => { try { await app.close(); } catch { /* ignore */ } });
+  assert.notEqual(info.httpsPort, busyPort, 'bridge moved to another port while the default was busy');
+  assert.equal((await request({ port: info.httpsPort, path: '/api/session' })).status, 401);
+
+  // The other app stops: the bridge must serve the old address again without a restart.
+  await new Promise((resolve) => blocker.close(resolve));
+  const reclaimed = await (async () => {
+    for (let i = 0; i < 80; i++) {
+      try {
+        const res = await request({ port: busyPort, path: '/api/session' });
+        if (res.json && res.json.ok === false && res.json.needsPairing === true) return res;
+      } catch { /* not bound yet */ }
+      await sleep(50);
+    }
+    return null;
+  })();
+  assert.ok(reclaimed, 'the default port is served again after the other app stops');
+  assert.equal(reclaimed.status, 401);
+  assert.equal(reclaimed.json.needsPairing, true);
+});
